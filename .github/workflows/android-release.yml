@@ -1,0 +1,54 @@
+name: Android release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK components
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Test and lint
+        run: ./gradlew --no-daemon testDebugUnitTest lintRelease
+      - name: Build and verify signed APK
+        env:
+          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          SIGNING_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${RELEASE_KEYSTORE_B64:?Repository signing secret is missing}"
+          : "${SIGNING_PASSWORD:?Repository signing password is missing}"
+          export SIGNING_STORE="$RUNNER_TEMP/yedidim-filter-build.p12"
+          trap 'rm -f "$SIGNING_STORE"' EXIT
+          printf '%s' "$RELEASE_KEYSTORE_B64" | base64 -d > "$SIGNING_STORE"
+          unset RELEASE_KEYSTORE_B64
+          export APP_VERSION_CODE="$((GITHUB_RUN_NUMBER + 1))"
+          ./gradlew --no-daemon assembleRelease
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk "out/yedidim-filter-${APP_VERSION_CODE}.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs out/*.apk > out/signature.txt
+          grep -q 'certificate SHA-256 digest: b5528a67ec2417af842d099778ad9e30522fc9a811642423216569464cf3fa0a' out/signature.txt
+          (cd out && sha256sum ./*.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: yedidim-filter-release
+          path: out/
+          if-no-files-found: error
+          retention-days: 30

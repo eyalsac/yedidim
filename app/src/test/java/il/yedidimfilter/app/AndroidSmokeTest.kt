@@ -1,0 +1,141 @@
+package il.yedidimfilter.app
+
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.TextView
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.io.StringWriter
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[29],qualifiers="he-rIL-w360dp-h800dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class AndroidSmokeTest {
+    @Test fun opensInRtlTrialAndNavigatesAllFiveScreens() {
+        val activity=Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val root=activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        assertEquals(View.LAYOUT_DIRECTION_RTL,root.layoutDirection)
+        assertTrue(il.yedidimfilter.app.Config(activity).trial)
+        assertFalse(il.yedidimfilter.app.Config(activity).enabled)
+        visit(activity,"home","מסנן ידידים")
+        visit(activity,"settings","בחר אפליקציית מקור")
+        visit(activity,"zones","צייר אזור חדש")
+        click(activity,"צייר אזור חדש")
+        snapshot(activity,"zone-editor")
+        Log(activity).use { it.add(Alert("פנצ'ר","דוגמה סינתטית, עיר בדיקה"),Decision(Why.ADDRESS),"ניסיון: היה מועבר") }
+        visit(activity,"log","ייצא עותק JSON")
+        var ready=false
+        repeat(25) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            ready=ready || all(activity.findViewById(android.R.id.content)).filterIsInstance<TextView>().any { it.text.contains("דוגמה סינתטית") }
+            if(!ready) Thread.sleep(25)
+        }
+        assertTrue(ready)
+        snapshot(activity,"log")
+        visit(activity,"test","הטקסט המלא")
+    }
+    @Test fun testEditorRunsUrgentPathWithoutSendingANotification() {
+        val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","test")).setup().get()
+        val root=a.findViewById<View>(android.R.id.content)
+        val edits=all(root).filterIsInstance<android.widget.EditText>()
+        edits[0].setText("ילד לכוד"); edits[1].setText("אירוע לבדיקה")
+        all(root).filterIsInstance<Button>().first { it.text=="בדוק" }.performClick()
+        var seen=false
+        repeat(25) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            seen=seen || all(root).filterIsInstance<TextView>().any { it.text.contains("מילת חירום") }
+            if(!seen) Thread.sleep(25)
+        }
+        assertTrue(seen)
+        val manager=a.getSystemService(android.app.NotificationManager::class.java)
+        assertEquals(0,manager.activeNotifications.size)
+    }
+    @Test fun exactGoogleResultNeedsRooftopAndMatchingAddress() {
+        val source=Candidate("אלמוני","10","עיר בדיקה")
+        fun component(type:String,long:String,short:String=long)=JSONObject().put("types",org.json.JSONArray().put(type)).put("long_name",long).put("short_name",short)
+        val components=org.json.JSONArray().put(component("route","אלמוני")).put(component("street_number","10"))
+            .put(component("locality","עיר בדיקה")).put(component("country","ישראל","IL"))
+        val geom=JSONObject().put("location_type","ROOFTOP").put("location",JSONObject().put("lat",1.77).put("lng",2.22))
+        val fixture=JSONObject().put("geometry",geom).put("address_components",components)
+        assertEquals(Point(1.77,2.22),GoogleMaps.exact(fixture,source))
+        assertNull(GoogleMaps.exact(fixture,source.copy(number="11")))
+        assertNull(GoogleMaps.exact(fixture,source.copy(city="יישוב אחר")))
+        fixture.put("partial_match",true); assertNull(GoogleMaps.exact(fixture,source))
+        fixture.put("partial_match",false); geom.put("location_type","RANGE_INTERPOLATED"); assertNull(GoogleMaps.exact(fixture,source))
+    }
+    @Test fun journalKeepsLocalGeocodedPointButExcludesItAndEtaFromExport() {
+        val ctx=RuntimeEnvironment.getApplication()
+        Log(ctx).use { l ->
+            val e=l.add(Alert("פנצ'ר","טקסט מקורי לדוגמה"),Decision(Why.FAR,"אלמוני 10, עיר בדיקה, ישראל",Point(1.77,2.22),712.0),"סונן")
+            l.mistake(e)
+            val row=l.rows(0).single()
+            assertEquals(Point(1.77,2.22),row.p); assertNull(row.seconds); assertTrue(row.mistaken)
+            val output=StringWriter(); l.export(output); val text=output.toString()
+            assertTrue(text.contains("טקסט מקורי לדוגמה")); assertTrue(text.contains("סומן כטעות"))
+            assertFalse(text.contains("1.77"));assertFalse(text.contains("712"))
+            assertFalse(l.seen("sbn")); l.mark("sbn"); assertTrue(l.seen("sbn"));l.forget("sbn");assertFalse(l.seen("sbn"))
+        }
+    }
+    @Test fun notificationListenerReadsBigTextAndDoesNotRingTwiceForTheSameSourceKey() {
+        val ctx=RuntimeEnvironment.getApplication()
+        val cfg=il.yedidimfilter.app.Config(ctx)
+        cfg.pkg="org.example.yedidim.fixture"; cfg.enabled=true; cfg.trial=true
+        val listener=Robolectric.buildService(YedidimListener::class.java).create().get()
+        val nm=ctx.getSystemService(android.app.NotificationManager::class.java)
+        Sounds.channels(ctx)
+        val note=android.app.Notification.Builder(ctx,cfg.eventChannel)
+            .setContentTitle("אירוע לבדיקה").setContentText("באלמוני 10, עיר בדיקה, ישראל")
+            .setStyle(android.app.Notification.BigTextStyle().bigText("באלמוני 10, עיר בדיקה, ישראל. בהמשך נכתב: ילד לכוד"))
+            .setSmallIcon(R.drawable.ic_alert).build()
+        fun source()=android.service.notification.StatusBarNotification(cfg.pkg,cfg.pkg,512,"fixture",10031,1001,0,note,
+            android.os.Process.myUserHandle(),System.currentTimeMillis())
+        listener.onNotificationPosted(source()); listener.onNotificationPosted(source())
+        val emitted=nm.activeNotifications.filter { it.id==911 }
+        assertEquals(1,emitted.size)
+        val b=emitted.single().notification.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT).toString()
+        assertTrue(b.contains("מילת חירום")); assertTrue(b.contains("ניסיון"))
+        Log(ctx).use { l ->
+            val e=l.rows(0).single()
+            assertTrue(e.text.contains("ילד לכוד")); assertTrue(e.decision.startsWith("ניסיון"))
+        }
+    }
+    private fun click(a: MainActivity,title: String) {
+        all(a.findViewById(android.R.id.content)).filterIsInstance<Button>().first { it.text==title }.performClick()
+    }
+    private fun visit(a: MainActivity,page: String, marker: String) {
+        val tab=mapOf("home" to "ראשי","settings" to "הגדרות","zones" to "אזורים","log" to "יומן","test" to "בדיקה").getValue(page)
+        click(a,tab)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val view=a.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        assertTrue(all(view).filterIsInstance<TextView>().any { it.text.toString().contains(marker) })
+        snapshot(a,page)
+    }
+    private fun snapshot(a:MainActivity,page:String) {
+        val view=a.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        val folder=System.getProperty("yd.screens") ?: return
+        val px=a.resources.displayMetrics.density
+        val width=(360*px).toInt(); val height=(800*px).toInt()
+        view.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
+        view.layout(0,0,width,height)
+        val bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(bitmap)); val file=File(folder,"yedidim-$page.png"); file.parentFile?.mkdirs()
+        file.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
+        bitmap.recycle()
+    }
+    private fun all(v: View): List<View> = listOf(v) + if(v is ViewGroup) (0 until v.childCount).flatMap { all(v.getChildAt(it)) } else emptyList()
+}

@@ -1,0 +1,156 @@
+package il.yedidimfilter.app
+
+import java.text.Normalizer
+import java.util.Locale
+import kotlin.math.*
+
+internal data class Point(val lat: Double, val lon: Double) {
+    val valid get() = lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0
+}
+internal data class Fix(val point: Point, val accuracyM: Double, val ageSec: Double) {
+    val usable get() = point.valid && accuracyM in 0.1..100.0 && ageSec in 0.0..30.0
+}
+internal data class Zone(val name: String, val vertices: List<Point>)
+internal data class Candidate(val street: String, val number: String, val city: String) {
+    val display get() = "$street $number, $city, ישראל"
+}
+internal data class Alert(val title: String, val text: String)
+internal enum class Why(val label: String, val forward: Boolean = true) {
+    WORD("מילת חירום"), ZONE("בתוך אזור שהגדרת"), AIR("רחוק מדי גם בקו אווירי", false),
+    NEAR("זמן הנסיעה בטווח"), FAR("זמן הנסיעה ארוך מדי", false), ADDRESS("הכתובת לא זוהתה בוודאות"),
+    PLACE("לא נמצאה התאמה מדויקת ויחידה לכתובת"), LOCATION("אין מיקום מדויק ועדכני"),
+    NETWORK("אין חיבור לאינטרנט"), SERVICE("שגיאה בשירות המפות"), QUOTA("מכסת המפות מוצתה"),
+    KEY("חסר מפתח מפות או שהמפתח נדחה"), TIME("לא התקבלה החלטה תוך 15 שניות"),
+    ROUTE("לא התקבל זמן נסיעה אמין"), HEALTH("הרשאה או מצב ההאזנה השתנו"),
+    BUSY("עומס זמני במסנן"), ERROR("תקלה במסנן");
+}
+internal data class Decision(val why: Why, val address: String? = null, val destination: Point? = null,
+                             val seconds: Double? = null, val detail: String? = null) {
+    val forward get() = why.forward
+    val reason get() = why.label + if (!detail.isNullOrBlank()) ": $detail" else ""
+}
+internal class GeoFailure(val why: Why) : Exception(why.name)
+internal interface MapProvider {
+    fun locate(candidates: List<Candidate>, limit: Deadline): Pair<Candidate, Point>?
+    fun drivingSeconds(from: Point, to: Point, limit: Deadline): Double?
+}
+internal class Deadline(private val clock: () -> Long, span: Long = 15_000) {
+    private val end = clock() + span
+    fun remaining(): Long = (end - clock()).also { if (it <= 0) throw GeoFailure(Why.TIME) }
+}
+
+internal object AddressParser {
+    private val marks = Regex("[\\p{M}\\p{Cf}]")
+    private val validName = Regex("[\\p{L}][\\p{L}0-9 .'׳״\"’–-]{0,64}")
+    private val streetNo = Regex("^(.+?)\\s+([0-9]{1,5}[א-תA-Za-z]?(?:[/–-][0-9]{1,5})?)$")
+    private val separator = Regex("(?:^|[\\n:;.!?]|\\s[|–—]\\s)\\s*")
+    private val intro = Regex("^(?:הכתובת|כתובת(?:\\s+האירוע)?|מיקום(?:\\s+האירוע)?|רחוב|רח[׳']|נמצא ב|אירוע ב)\\s*[:–-]?\\s+", RegexOption.IGNORE_CASE)
+    private val country = Regex("(?iu)(?<![\\p{L}])(?:ישראל|Israel)(?![\\p{L}])")
+    fun clean(s: String): String = marks.replace(Normalizer.normalize(s, Normalizer.Form.NFKC), "")
+    fun canon(s: String): String = clean(s).lowercase(Locale.ROOT).replace(Regex("^(?:רחוב|רח[׳']|street)\\s+"), "")
+        .replace(Regex("[^\\p{L}\\p{N}]"), "")
+    fun parse(raw: String): List<Candidate> {
+        val text = clean(raw).replace('\r','\n')
+        val matches = linkedSetOf<Candidate>()
+        for (end in country.findAll(text)) {
+            val before = text.substring(0, end.range.first).trimEnd()
+            if (!before.endsWith(',')) continue
+            val cityPos = before.dropLast(1).lastIndexOf(',')
+            if (cityPos < 0) continue
+            val city = before.substring(cityPos + 1, before.length - 1).trim()
+            if (!validName.matches(city)) continue
+            val streetChunk = before.substring(0, cityPos).takeLast(512).trim()
+            val lastPart = separator.split(streetChunk).lastOrNull()?.trim() ?: continue
+            val item = streetNo.matchEntire(intro.replaceFirst(lastPart, "")) ?: continue
+            val street = item.groupValues[1].trim()
+            if (!validName.matches(street) || street.split(Regex("\\s+")).size > 6) continue
+            matches += Candidate(street, item.groupValues[2], city)
+        }
+        val found = matches.singleOrNull() ?: return emptyList()
+        val unprefixed = found.street.takeIf { it.length > 2 && it.startsWith('ב') && it[1] in 'א'..'ת' }
+        return if (unprefixed == null) listOf(found) else listOf(found.copy(street = unprefixed.drop(1)), found)
+    }
+}
+
+internal object Geometry {
+    private fun cross(a: Point, b: Point, p: Point) = (b.lon - a.lon) * (p.lat - a.lat) - (b.lat - a.lat) * (p.lon - a.lon)
+    private fun on(a: Point, b: Point, p: Point) = abs(cross(a,b,p)) < 1e-11 &&
+        p.lat >= min(a.lat,b.lat)-1e-9 && p.lat <= max(a.lat,b.lat)+1e-9 &&
+        p.lon >= min(a.lon,b.lon)-1e-9 && p.lon <= max(a.lon,b.lon)+1e-9
+    private fun intersects(a: Point,b: Point,c: Point,d: Point): Boolean {
+        val one=cross(a,b,c); val two=cross(a,b,d); val three=cross(c,d,a); val four=cross(c,d,b)
+        return (one * two < 0 && three * four < 0) || on(a,b,c) || on(a,b,d) || on(c,d,a) || on(c,d,b)
+    }
+    fun valid(points: List<Point>): Boolean {
+        if (points.size !in 3..100 || points.any { !it.valid } || points.distinct().size != points.size) return false
+        val base = points.first()
+        if (abs((1 until points.lastIndex).sumOf { cross(base,points[it],points[it+1]) }) < 1e-12) return false
+        for (i in points.indices) for (j in i+2 until points.size) {
+            if (i == 0 && j == points.lastIndex) continue
+            if (intersects(points[i], points[(i+1)%points.size], points[j], points[(j+1)%points.size])) return false
+        }
+        return true
+    }
+    fun contains(points: List<Point>, p: Point): Boolean {
+        if (points.size < 3 || !p.valid) return false
+        var inside = false
+        var a = points.last()
+        for (b in points) {
+            if (on(a,b,p)) return true
+            if ((a.lat > p.lat) != (b.lat > p.lat) && p.lon < (b.lon-a.lon)*(p.lat-a.lat)/(b.lat-a.lat)+a.lon) inside = !inside
+            a = b
+        }
+        return inside
+    }
+    fun distance(a: Point, b: Point): Double {
+        val lat = Math.toRadians(b.lat-a.lat); val lon = Math.toRadians(b.lon-a.lon)
+        val h = sin(lat/2).pow(2) + cos(Math.toRadians(a.lat))*cos(Math.toRadians(b.lat))*sin(lon/2).pow(2)
+        return 2*6_371_008.8*asin(sqrt(h.coerceIn(0.0,1.0)))
+    }
+}
+
+internal class Filter(private val provider: MapProvider, private val online: () -> Boolean, private val origin: (Deadline) -> Fix?) {
+    fun decide(alert: Alert, words: List<String>, zones: List<Zone>, maxMinutes: Int, limit: Deadline): Decision {
+        var address: String? = null
+        var destination: Point? = null
+        try {
+            limit.remaining()
+            urgent(alert, words)?.let { return Decision(Why.WORD, AddressParser.parse(alert.text).lastOrNull()?.display, detail = it) }
+            val candidates = AddressParser.parse(alert.text)
+            address = candidates.lastOrNull()?.display
+            if (!online()) return Decision(Why.NETWORK, address)
+            if (candidates.isEmpty()) return Decision(Why.ADDRESS)
+            val match = provider.locate(candidates, limit) ?: return Decision(Why.PLACE, address)
+            limit.remaining()
+            if (!match.second.valid) return Decision(Why.PLACE, address)
+            address = match.first.display
+            destination = match.second
+            zones.firstOrNull { Geometry.contains(it.vertices, destination) }?.let { return Decision(Why.ZONE, address, destination, detail=it.name) }
+            val here = origin(limit)?.takeIf { it.usable } ?: return Decision(Why.LOCATION, address, destination)
+            limit.remaining()
+            if (!online()) return Decision(Why.NETWORK, address, destination)
+            // Allow for source accuracy, a 30-second-old fix and street-entrance uncertainty before any straight-line reject.
+            val lower = Geometry.distance(here.point, destination) - here.accuracyM * 2 - here.ageSec * (120_000.0 / 3600) - 100.0
+            if (lower > maxMinutes * 2_000.0) return Decision(Why.AIR, address, destination)
+            val seconds = provider.drivingSeconds(here.point, destination, limit)
+            limit.remaining()
+            if (seconds == null || !seconds.isFinite() || seconds < 0) return Decision(Why.ROUTE, address, destination)
+            return Decision(if (seconds <= maxMinutes * 60.0) Why.NEAR else Why.FAR, address, destination, seconds)
+        } catch (e: GeoFailure) { return Decision(e.why, address, destination) }
+          catch (_: Exception) { return Decision(Why.ERROR, address, destination) }
+    }
+    companion object {
+        val defaultWords = listOf("ילד", "תינוק", "פעוט", "נעול", "לכוד")
+        fun urgent(alert: Alert, words: List<String>): String? {
+            val text = AddressParser.clean(alert.title + "\n" + alert.text).lowercase(Locale.ROOT)
+            return words.firstOrNull { term ->
+                val clean = AddressParser.clean(term).trim().lowercase(Locale.ROOT)
+                if (clean.isBlank()) false else {
+                    val hebrew = clean.all { it in 'א'..'ת' }
+                    val forms = if (hebrew) "[ובכלמהש]{0,3}${Regex.escape(clean)}(?:ים|ות|ה|ת)?" else Regex.escape(clean)
+                    Regex("(?<![\\p{L}\\p{N}])$forms(?![\\p{L}\\p{N}])").containsMatchIn(text)
+                }
+            }
+        }
+    }
+}

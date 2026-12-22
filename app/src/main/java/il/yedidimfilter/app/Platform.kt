@@ -1,0 +1,245 @@
+package il.yedidimfilter.app
+
+import android.Manifest
+import android.app.*
+import android.content.*
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
+import android.media.AudioAttributes
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.*
+import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.net.URLEncoder
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+internal class Config(private val context: Context) {
+    val p = context.getSharedPreferences("choices", Context.MODE_PRIVATE)
+    var enabled: Boolean get() = p.getBoolean("enabled", false); set(v) { p.edit().putBoolean("enabled",v).apply() }
+    var trial: Boolean get() = p.getBoolean("trial", true); set(v) { p.edit().putBoolean("trial",v).apply() }
+    var pkg: String get() = p.getString("pkg", "") ?: ""; set(v) { p.edit().putString("pkg",v).apply() }
+    var minutes: Int get() = p.getInt("minutes",10).coerceIn(1,120); set(v) { p.edit().putInt("minutes",v.coerceIn(1,120)).apply() }
+    var words: List<String>
+        get() = p.getString("words", null)?.split('\n')?.filter { it.isNotBlank() } ?: Filter.defaultWords
+        set(v) { p.edit().putString("words", v.take(100).joinToString("\n")).apply() }
+    var sound: Uri? get() = p.getString("sound", null)?.let(Uri::parse)
+        set(v) { p.edit().putString("sound",v?.toString()).putLong("sound_rev",System.currentTimeMillis()).apply() }
+    fun rulesStamp(): List<Any?> = listOf(p.getInt("minutes",10),p.getString("words",null),p.getString("zones",null),p.getString("key_enc",null))
+    val eventChannel get() = "events-" + p.getLong("sound_rev",0)
+    var zones: List<Zone>
+        get() = runCatching {
+            val a = JSONArray(p.getString("zones","[]")); (0 until a.length()).mapNotNull {
+                val o=a.getJSONObject(it); val arr=o.getJSONArray("vertices")
+                val pts=(0 until arr.length()).map { i -> arr.getJSONArray(i).let { p -> Point(p.getDouble(0),p.getDouble(1)) } }
+                if (Geometry.valid(pts)) Zone(o.getString("name"),pts) else null
+            }
+        }.getOrDefault(emptyList())
+        set(v) { p.edit().putString("zones",JSONArray().apply { v.forEach { zone -> put(JSONObject().put("name",zone.name)
+            .put("vertices", JSONArray().apply { zone.vertices.forEach { put(JSONArray().put(it.lat).put(it.lon)) } })) } }.toString()).apply() }
+    fun key(): String? = runCatching {
+        val iv=p.getString("key_iv",null) ?: return null
+        val encrypted=p.getString("key_enc",null) ?: return null
+        Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, secret(), GCMParameterSpec(128,Base64.decode(iv,Base64.NO_WRAP))) }
+            .doFinal(Base64.decode(encrypted,Base64.NO_WRAP)).toString(Charsets.UTF_8)
+    }.getOrNull()
+    fun saveKey(value: String) {
+        if (value.isEmpty()) { check(p.edit().remove("key_iv").remove("key_enc").commit()); return }
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE,secret()) }
+        val data=cipher.doFinal(value.toByteArray())
+        check(p.edit().putString("key_iv",Base64.encodeToString(cipher.iv,Base64.NO_WRAP)).putString("key_enc",Base64.encodeToString(data,Base64.NO_WRAP)).commit())
+    }
+    private fun secret(): SecretKey = synchronized(vaultLock) {
+        val store=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }; val name="maps-aes-v1"
+        (store.getKey(name,null) as? SecretKey) ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore").run {
+            init(KeyGenParameterSpec.Builder(name,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+            generateKey()
+        }
+    }
+    fun debit(kind: String, cap: Int = 100) = synchronized(quotaLock) {
+        val day=LocalDate.now(ZoneId.of("America/Los_Angeles")).toEpochDay()
+        val stored=p.getLong("day_$kind",0L)
+        val used=if (stored >= day) p.getInt("usage_$kind",0) else 0
+        if (used>=cap) throw GeoFailure(Why.QUOTA)
+        if (!p.edit().putLong("day_$kind",maxOf(day,stored)).putInt("usage_$kind",used+1).commit()) throw GeoFailure(Why.SERVICE)
+    }
+    companion object { private val vaultLock=Any(); private val quotaLock=Any() }
+}
+
+internal object AndroidState {
+    val io=Executors.newFixedThreadPool(4)
+    fun listener(ctx: Context)=ComponentName(ctx,YedidimListener::class.java)
+    fun permitted(ctx: Context, p: String)=ctx.checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED
+    fun listening(ctx: Context)=ctx.getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(listener(ctx))
+    fun notifications(ctx: Context)=ctx.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+    fun location(ctx: Context)=permitted(ctx,Manifest.permission.ACCESS_FINE_LOCATION) && ctx.getSystemService(LocationManager::class.java).isLocationEnabled
+    fun background(ctx: Context)=permitted(ctx,Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+    fun battery(ctx: Context)=ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
+    fun online(ctx: Context): Boolean {
+        val cm=ctx.getSystemService(ConnectivityManager::class.java)
+        return cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)==true
+    }
+    fun origin(ctx: Context, limit: Deadline): Fix? {
+        if (ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED || !location(ctx)) return null
+        val lm=ctx.getSystemService(LocationManager::class.java)
+        val sources=listOf(LocationManager.GPS_PROVIDER,LocationManager.NETWORK_PROVIDER).filter { runCatching { lm.isProviderEnabled(it) }.getOrDefault(false) }
+        fun Location.toFix()=Fix(Point(latitude,longitude),if (hasAccuracy() && !isMockProvider()) accuracy.toDouble() else Double.NaN,
+            (SystemClock.elapsedRealtimeNanos()-elapsedRealtimeNanos)/1e9)
+        sources.mapNotNull { runCatching { lm.getLastKnownLocation(it)?.toFix() }.getOrNull() }.filter { it.usable }
+            .minByOrNull { it.accuracyM + it.ageSec*10 }?.let { return it }
+        if (sources.isEmpty()) return null
+        val signal=CancellationSignal()
+        val fix=AtomicReference<Fix?>(null)
+        val arrived=CountDownLatch(1)
+        val count=java.util.concurrent.atomic.AtomicInteger(sources.size)
+        val handler=Handler(Looper.getMainLooper())
+        @Suppress("DEPRECATION")
+        fun start(provider: String) {
+            if(ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED) throw GeoFailure(Why.LOCATION)
+            if (Build.VERSION.SDK_INT >= 30) {
+                lm.getCurrentLocation(provider,signal,{ it.run() }) { loc ->
+                    val converted=loc?.toFix()?.takeIf { it.usable }
+                    if (converted!=null) fix.compareAndSet(null,converted)
+                    if (converted!=null || count.decrementAndGet()==0) arrived.countDown()
+                }
+            } else {
+                val listener=object: android.location.LocationListener {
+                    override fun onLocationChanged(l: Location) {
+                        val converted=l.toFix().takeIf { it.usable }
+                        if (converted!=null) fix.compareAndSet(null,converted)
+                        if (converted!=null || count.decrementAndGet()==0) arrived.countDown()
+                    }
+                    override fun onProviderEnabled(provider: String) {}
+                    override fun onProviderDisabled(provider: String) {}
+                    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                }
+                oldListeners.add(listener)
+                lm.requestSingleUpdate(provider,listener,handler.looper)
+            }
+        }
+        try {
+            sources.forEach { runCatching { start(it) }.onFailure { if(count.decrementAndGet()==0) arrived.countDown() } }
+            arrived.await(minOf(limit.remaining(),4_800),TimeUnit.MILLISECONDS)
+            limit.remaining()
+            return fix.get()
+        } finally { signal.cancel(); oldListeners.removeAllFor(lm) }
+    }
+    @Suppress("DEPRECATION") private fun Location.isMockProvider()=if(Build.VERSION.SDK_INT>=31) isMock else isFromMockProvider
+    private val oldListeners = object {
+        private val all=ThreadLocal.withInitial { mutableListOf<android.location.LocationListener>() }
+        fun add(l: android.location.LocationListener) { all.get()!!.add(l) }
+        fun removeAllFor(lm: LocationManager) { all.get()?.forEach { runCatching { lm.removeUpdates(it) } }; all.remove() }
+    }
+    fun cert(ctx: Context): String {
+        @Suppress("DEPRECATION") val info=ctx.packageManager.getPackageInfo(ctx.packageName,PackageManager.GET_SIGNING_CERTIFICATES)
+        val cert=info.signingInfo?.apkContentsSigners?.singleOrNull() ?: return ""
+        return MessageDigest.getInstance("SHA-1").digest(cert.toByteArray()).joinToString("") { "%02X".format(Locale.ROOT,it.toInt() and 255) }
+    }
+}
+
+internal class GoogleMaps(private val ctx: Context,private val config: Config) : MapProvider {
+    private val signingCert by lazy { AndroidState.cert(ctx) }
+    private fun query(url: String, body: JSONObject?, kind: String, limit: Deadline): JSONObject {
+        if (!AndroidState.online(ctx)) throw GeoFailure(Why.NETWORK)
+        val key=config.key()?.takeIf { it.isNotBlank() } ?: throw GeoFailure(Why.KEY)
+        limit.remaining()
+        config.debit(kind)
+        val c=URL(url).openConnection() as HttpURLConnection
+        try {
+            val timeout=limit.remaining().coerceIn(1,4800).toInt()
+            c.connectTimeout=timeout; c.readTimeout=timeout; c.instanceFollowRedirects=false; c.useCaches=false
+            c.setRequestProperty("X-Android-Package",ctx.packageName)
+            c.setRequestProperty("X-Android-Cert",signingCert)
+            c.setRequestProperty("X-Goog-Api-Key",key)
+            if (body!=null) {
+                c.requestMethod="POST"; c.doOutput=true
+                c.setRequestProperty("Content-Type","application/json; charset=utf-8")
+                c.setRequestProperty("X-Goog-FieldMask","routes.duration,fallbackInfo")
+                val bytes=body.toString().toByteArray(Charsets.UTF_8); c.setFixedLengthStreamingMode(bytes.size)
+                c.outputStream.use { it.write(bytes) }
+            }
+            val status=c.responseCode
+            if (status !in 200..299) throw GeoFailure(when(status) { 401,403->Why.KEY; 429->Why.QUOTA; else->Why.SERVICE })
+            val bytes=c.inputStream.use { input ->
+                val out=java.io.ByteArrayOutputStream(); val chunk=ByteArray(4096)
+                while(true) { limit.remaining(); val n=input.read(chunk); if(n<0) break; if(out.size()+n>256_000) throw GeoFailure(Why.SERVICE); out.write(chunk,0,n) }
+                out.toByteArray()
+            }
+            limit.remaining(); return JSONObject(bytes.toString(Charsets.UTF_8))
+        } catch (e: GeoFailure) { throw e }
+        catch (_: SocketTimeoutException) { limit.remaining(); throw GeoFailure(Why.SERVICE) }
+        catch (_: Exception) { throw GeoFailure(if(AndroidState.online(ctx)) Why.SERVICE else Why.NETWORK) }
+        finally { c.disconnect() }
+    }
+    override fun locate(candidates: List<Candidate>,limit: Deadline): Pair<Candidate,Point>? {
+        val key=config.key()?.takeIf { it.isNotBlank() } ?: throw GeoFailure(Why.KEY)
+        fun enc(s: String)=URLEncoder.encode(s,"UTF-8")
+        for (candidate in candidates) {
+            val obj=query("https://maps.googleapis.com/maps/api/geocode/json?language=he&components=country%3AIL&address=${enc(candidate.display)}&key=${enc(key)}",null,"geocode",limit)
+            when(obj.optString("status")) {
+                "ZERO_RESULTS" -> continue
+                "OVER_DAILY_LIMIT","OVER_QUERY_LIMIT" -> throw GeoFailure(Why.QUOTA)
+                "REQUEST_DENIED" -> throw GeoFailure(Why.KEY)
+                "OK" -> Unit
+                else -> throw GeoFailure(Why.SERVICE)
+            }
+            val results=obj.optJSONArray("results") ?: throw GeoFailure(Why.SERVICE)
+            val precise=(0 until results.length()).mapNotNull { i -> exact(results.getJSONObject(i),candidate) }.distinct()
+            if (precise.size>1) return null
+            if (precise.size==1) return candidate to precise[0]
+        }
+        return null
+    }
+    override fun drivingSeconds(from: Point,to: Point,limit: Deadline): Double? {
+        fun coord(p: Point)=JSONObject().put("location",JSONObject().put("latLng",JSONObject().put("latitude",p.lat).put("longitude",p.lon)))
+        val body=JSONObject().put("origin",coord(from)).put("destination",coord(to)).put("travelMode","DRIVE")
+            .put("routingPreference","TRAFFIC_AWARE")
+        val result=query("https://routes.googleapis.com/directions/v2:computeRoutes",body,"routes",limit)
+        if (result.optJSONObject("fallbackInfo")?.length()?.let { it>0 } == true) return null
+        val s=result.optJSONArray("routes")?.optJSONObject(0)?.optString("duration") ?: return null
+        if (!Regex("[0-9]+(?:\\.[0-9]{1,9})?s").matches(s)) return null
+        return s.dropLast(1).toDoubleOrNull()
+    }
+    companion object {
+        fun exact(result: JSONObject,c: Candidate): Point? {
+            if(result.optBoolean("partial_match")) return null
+            val geometry=result.optJSONObject("geometry") ?: return null
+            if(geometry.optString("location_type")!="ROOFTOP") return null
+            val components=result.optJSONArray("address_components") ?: return null
+            fun matches(types: Set<String>, value: String): Boolean = (0 until components.length()).any { i ->
+                val o=components.optJSONObject(i) ?: return@any false
+                val kinds=o.optJSONArray("types") ?: return@any false
+                (0 until kinds.length()).any { j -> kinds.optString(j) in types } &&
+                    listOf(o.optString("long_name"),o.optString("short_name")).any { AddressParser.canon(it)==AddressParser.canon(value) }
+            }
+            if(!matches(setOf("route"),c.street) || !matches(setOf("street_number"),c.number) ||
+                !matches(setOf("locality","postal_town","sublocality","sublocality_level_1"),c.city) || !matches(setOf("country"),"IL")) return null
+            val p=geometry.optJSONObject("location") ?: return null
+            return Point(p.optDouble("lat"),p.optDouble("lng")).takeIf { it.valid }
+        }
+    }
+}
+
+internal fun makeFilter(ctx: Context, config: Config)=Filter(GoogleMaps(ctx,config), { AndroidState.online(ctx) }, { AndroidState.origin(ctx,it) })
