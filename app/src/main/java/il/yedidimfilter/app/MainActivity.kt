@@ -39,6 +39,8 @@ class MainActivity: Activity() {
     private lateinit var cfg: Config
     private lateinit var root: LinearLayout
     private lateinit var content: LinearLayout
+    private lateinit var panelScroll: ScrollView
+    private var openStreetSection=false
     private var page="home"
     private var journalPage=0
     private var zoneEdit: Int?=null
@@ -127,6 +129,7 @@ class MainActivity: Activity() {
         }
         add(root,nav)
         val scroll=ScrollView(this).apply { isFillViewport=true; clipToPadding=false }
+        panelScroll=scroll
         content=col().apply { setPadding(dp(16),dp(8),dp(16),dp(26)); clipToPadding=false }
         scroll.addView(content); root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         setContentView(root); root.requestFocus(); root.requestApplyInsets()
@@ -258,19 +261,39 @@ class MainActivity: Activity() {
         add(api,button("פרטיות ותנאים") {
             AlertDialog.Builder(this).setTitle("פרטיות ותנאי שימוש").setMessage(
                 "מסנן אישי, ללא חשבון, פרסום או איסוף נתונים על ידי המפתח. Android נותן גישה להתראות; המסנן מעבד רק את האפליקציה שבחרת. היומן נשמר במכשיר עד 30 ימים. " +
-                "כתובת ומיקומים נשלחים ל-Google Maps לפי הצורך. לחיצה על ניווט פותחת את הכתובת ב-Waze. שירותים אלה פועלים לפי התנאים ומדיניות הפרטיות שלהם. " +
+                "כתובת ומיקומים נשלחים ל-Google Maps לפי הצורך. כשעורכים אזור עם מפת הרחובות נשלחים גם מרכז המפה, גודל התצוגה ורמת ההגדלה. לחיצה על ניווט פותחת את הכתובת ב-Waze. שירותים אלה פועלים לפי התנאים ומדיניות הפרטיות שלהם. " +
                 "המסנן אינו תחליף לערוץ חירום או להתראות המקור. זמני נסיעה הם אומדן. אין להשתמש באפליקציה בזמן נהיגה.")
                 .setPositiveButton("פרטיות Google") { _,_ -> open(Intent(Intent.ACTION_VIEW,Uri.parse("https://policies.google.com/privacy"))) }
                 .setNeutralButton("תנאי Google Maps") { _,_ -> open(Intent(Intent.ACTION_VIEW,Uri.parse("https://maps.google.com/help/terms_maps/"))) }
                 .setNegativeButton("סגור",null).show()
         },9)
         add(api,button("עזרה בהגדרת מפתח") { open(Intent(Intent.ACTION_VIEW,Uri.parse("https://developers.google.com/maps/api-security-best-practices"))) },9)
+        val street=card("רקע רחובות")
+        paragraph(street,if(cfg.viewKey()!=null) "מפתח מפה נפרד שמור במכשיר." else "כדי לצייר אזור על מפת רחובות, יש להזין מפתח נפרד ל-Maps Static API.")
+        paragraph(street,"המפתח הזה אינו מחליף את המפתח לחיפוש כתובות ולזמן נסיעה. האפליקציה טוענת מפה רק כשעורכים אזור, ועד 30 בקשות ביום. הגדר גם מכסה בצד של Google.")
+        val backgroundKey=field(street,"מפתח רקע הרחובות",type=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,forceLtr=true)
+        add(street,button("שמור מפתח לרקע הרחובות",true) {
+            val value=backgroundKey.text.toString().trim()
+            if(!Regex("[A-Za-z0-9_-]{15,180}").matches(value)) { backgroundKey.error="יש להזין מפתח API תקין"; return@button }
+            if(value==cfg.key()) { backgroundKey.error="יש להשתמש במפתח נפרד ל-Maps Static API"; return@button }
+            runCatching { cfg.saveViewKey(value) }.onSuccess {
+                backgroundKey.text.clear(); toast("מפתח רקע הרחובות נשמר. אפשר לצייר אזור."); show("zones")
+            }.onFailure { toast("מפתח המפה לא נשמר") }
+        },9)
+        if(cfg.viewKey()!=null) add(street,button("הסר את מפתח רקע הרחובות") {
+            AlertDialog.Builder(this).setTitle("להסיר את מפתח המפה?").setMessage("האזורים והשירותים האחרים נשארים. לא יוצג רקע רחובות עד להזנת מפתח חדש.")
+                .setPositiveButton("הסר") { _,_ -> runCatching { cfg.saveViewKey("") }.onSuccess { toast("מפתח המפה הוסר") }.onFailure { toast("המפתח לא הוסר") }; render() }
+                .setNegativeButton("ביטול",null).show()
+        },7)
+        add(street,button("עזרה בהגדרת מפות רחובות") { open(Intent(Intent.ACTION_VIEW,Uri.parse("https://developers.google.com/maps/documentation/maps-static/usage-and-billing"))) },7)
+        if(openStreetSection) { openStreetSection=false; panelScroll.post { if(page=="settings") panelScroll.scrollTo(0,street.top) } }
+
     }
     private fun zones() {
         val z=cfg.zones
         val editing=zoneEdit
-        header("אזורים", "אירוע בתוך אזור שסימנת יועבר בלי בדיקת זמן נסיעה.")
         if(editing==null) {
+            header("אזורים", "אירוע בתוך אזור שסימנת יועבר בלי בדיקת זמן נסיעה.")
             val box=card("האזורים שלי")
             if(z.isEmpty()) paragraph(box,"עדיין לא שמורים אזורים.")
             z.forEachIndexed { i,zone ->
@@ -285,17 +308,50 @@ class MainActivity: Activity() {
             return
         }
         val zone=z.getOrNull(editing)
-        val box=card(if(zone==null) "אזור חדש" else "עריכת אזור")
-        val name=field(box,"שם האזור",zone?.name.orEmpty())
-        paragraph(box,"גרור כדי להזיז והתקרב בשתי אצבעות. הקש לפי הסדר על לפחות שלוש פינות. אפשר לגרור נקודה קיימת.")
-        val map=OfflineMap(this,z.filterIndexed { idx,_ -> idx!=editing },zone?.vertices.orEmpty())
-        add(box,map,10,dp(360))
+        header(if(zone==null) "אזור חדש" else "עריכת אזור", "הקש לפי הסדר על שלוש פינות או יותר. גרור פינה כדי להזיז אותה.")
+        val box=card()
+        val hasStreetKey=cfg.viewKey()!=null
+        val pictureStatus=text(if(hasStreetKey) MapStatus.LOADING.text else MapStatus.NEED_KEY.text,15f,SECONDARY)
+        add(box,pictureStatus,8)
+        val map=ZoneMapView(this,z.filterIndexed { idx,_ -> idx!=editing },zone?.vertices.orEmpty(),StaticGoogleLayer(this,cfg),hasStreetKey)
+        if(!hasStreetKey) add(box,button("הגדר רקע רחובות",true) { openStreetSection=true; show("settings") },7)
+        val refresh=button("טען את המפה מחדש") { map.retry() }.apply { visibility=View.GONE }
+        map.onStatus={ state ->
+            pictureStatus.text=state.text
+            refresh.visibility=if(hasStreetKey && state !in listOf(MapStatus.READY,MapStatus.LOADING)) View.VISIBLE else View.GONE
+        }
+        add(box,map,10,dp(if(hasStreetKey) 340 else 175))
+        add(box,refresh,7)
         val summary=text("${map.points.size} נקודות",14f,TEAL,true)
         map.changed={ summary.text="${map.points.size} נקודות" }; add(box,summary,7)
         val actions=LinearLayout(this).apply { layoutDirection=View.LAYOUT_DIRECTION_RTL }
         fun mapButton(s: String, act:()->Unit) { actions.addView(button(s,action=act),LinearLayout.LayoutParams(0,dp(48),1f).apply { marginEnd=dp(4) }) }
-        mapButton("התקרב") { map.zoom(1.6f) }; mapButton("התרחק") { map.zoom(1/1.6f) }; mapButton("בטל נקודה") { map.undo() }; add(box,actions,8)
+        mapButton("התקרב") { map.zoom(1) }; mapButton("התרחק") { map.zoom(-1) }; mapButton("בטל נקודה") { map.undo() }; add(box,actions,8)
         add(box,button("נקה נקודות") { map.clear() },6)
+        add(box,button("מצא כתובת על המפה") {
+            if(!hasStreetKey) { openStreetSection=true; show("settings"); return@button }
+            if(cfg.key()==null) { toast("לחיפוש כתובות דרוש המפתח הרגיל ל-Geocoding API"); return@button }
+            val form=col().apply { setPadding(dp(20),0,dp(20),dp(8)) }
+            val address=field(form,"רחוב ומספר")
+            val city=field(form,"יישוב")
+            val dialog=AlertDialog.Builder(this).setTitle("מצא כתובת על המפה").setView(form).setPositiveButton("חפש",null).setNegativeButton("ביטול",null).create()
+            dialog.setOnShowListener {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    val parts=AddressParser.parse("${address.text.toString().trim()}, ${city.text.toString().trim()}, ישראל")
+                    if(parts.isEmpty()) { address.error="הזן רחוב, מספר ויישוב"; return@setOnClickListener }
+                    dialog.dismiss(); val n=generation; pictureStatus.text="מחפש כתובת…"
+                    AndroidState.io.execute {
+                        val found=runCatching { GoogleMaps(this,cfg).locate(parts,Deadline({SystemClock.elapsedRealtime()},10_000)) }
+                        runOnUiThread {
+                            if(n!=generation) return@runOnUiThread
+                            val place=found.getOrNull()
+                            if(place==null) pictureStatus.text=(found.exceptionOrNull() as? GeoFailure)?.why?.label ?: "לא נמצאה כתובת מדויקת"
+                            else map.center(place.second)
+                        }
+                    }
+                }
+            }; dialog.show()
+        },6)
         add(box,button("מרכז במיקום שלי") {
             if(!AndroidState.location(this)) { locationPermission(); return@button }
             val n=generation
@@ -318,7 +374,13 @@ class MainActivity: Activity() {
             }; dialog.show()
         },6)
 
-        paragraph(box,"רשת קואורדינטות מקומית ללא רקע רחובות. אפשר להזין קואורדינטות ידועות או למרכז במיקום המכשיר.",7)
+        if(!hasStreetKey) add(box,button("הצג רשת קואורדינטות ללא רחובות") {
+            map.layoutParams=map.layoutParams.apply { height=dp(340) }
+            map.useGrid(); pictureStatus.text="מצב ידני: רשת קואורדינטות ללא רקע רחובות."
+        },6)
+        paragraph(box,"גרור להזזת המפה. התמונה מתעדכנת אחרי השחרור. אפשר להתקרב בשתי אצבעות או בכפתורים.",8)
+        paragraph(box,"המפה שולחת ל-Google את מרכז התצוגה וההגדלה, והחיפוש שולח את הכתובת שהזנת. פינות האזור נשמרות במכשיר.",7)
+        val name=field(box,"שם האזור",zone?.name.orEmpty())
         add(box,button("שמור אזור",true) {
             if(name.text.toString().trim().length !in 1..50) { name.error="יש להזין שם של 1 עד 50 תווים"; return@button }
             if(!Geometry.valid(map.points)) { toast("סמן לפחות שלוש פינות שונות, בלי שקווים יחצו זה את זה"); return@button }

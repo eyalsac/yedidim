@@ -58,17 +58,21 @@ internal class Config(private val context: Context) {
         }.getOrDefault(emptyList())
         set(v) { p.edit().putString("zones",JSONArray().apply { v.forEach { zone -> put(JSONObject().put("name",zone.name)
             .put("vertices", JSONArray().apply { zone.vertices.forEach { put(JSONArray().put(it.lat).put(it.lon)) } })) } }.toString()).apply() }
-    fun key(): String? = runCatching {
-        val iv=p.getString("key_iv",null) ?: return null
-        val encrypted=p.getString("key_enc",null) ?: return null
+    fun key(): String? = loadKey("key")
+    fun viewKey(): String? = loadKey("street_key")
+    fun saveKey(value: String) = saveSecret("key",value)
+    fun saveViewKey(value: String) = saveSecret("street_key",value)
+    private fun loadKey(slot: String): String? = runCatching {
+        val iv=p.getString("${slot}_iv",null) ?: return null
+        val encrypted=p.getString("${slot}_enc",null) ?: return null
         Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, secret(), GCMParameterSpec(128,Base64.decode(iv,Base64.NO_WRAP))) }
             .doFinal(Base64.decode(encrypted,Base64.NO_WRAP)).toString(Charsets.UTF_8)
     }.getOrNull()
-    fun saveKey(value: String) {
-        if (value.isEmpty()) { check(p.edit().remove("key_iv").remove("key_enc").commit()); return }
+    private fun saveSecret(slot: String,value: String) {
+        if (value.isEmpty()) { check(p.edit().remove("${slot}_iv").remove("${slot}_enc").commit()); return }
         val cipher=Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE,secret()) }
         val data=cipher.doFinal(value.toByteArray())
-        check(p.edit().putString("key_iv",Base64.encodeToString(cipher.iv,Base64.NO_WRAP)).putString("key_enc",Base64.encodeToString(data,Base64.NO_WRAP)).commit())
+        check(p.edit().putString("${slot}_iv",Base64.encodeToString(cipher.iv,Base64.NO_WRAP)).putString("${slot}_enc",Base64.encodeToString(data,Base64.NO_WRAP)).commit())
     }
     private fun secret(): SecretKey = synchronized(vaultLock) {
         val store=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }; val name="maps-aes-v1"

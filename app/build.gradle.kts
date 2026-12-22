@@ -14,8 +14,8 @@ android {
         applicationId = "il.yedidimfilter.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = providers.environmentVariable("APP_VERSION_CODE").orNull?.toInt() ?: 1
-        versionName = "1.0.$versionCode"
+        versionCode = providers.environmentVariable("APP_VERSION_CODE").orNull?.toInt() ?: 100
+        versionName = "1.1.${(versionCode ?: 100)-100}"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

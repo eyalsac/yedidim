@@ -39,7 +39,7 @@ jobs:
           trap 'rm -f "$SIGNING_STORE"' EXIT
           printf '%s' "$RELEASE_KEYSTORE_B64" | base64 -d > "$SIGNING_STORE"
           unset RELEASE_KEYSTORE_B64
-          export APP_VERSION_CODE="$((GITHUB_RUN_NUMBER + 1))"
+          export APP_VERSION_CODE="$((GITHUB_RUN_NUMBER + 100))"
           ./gradlew --no-daemon assembleRelease
           mkdir -p out
           cp app/build/outputs/apk/release/app-release.apk "out/yedidim-filter-${APP_VERSION_CODE}.apk"
