@@ -5,6 +5,8 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.NotificationManager
 import android.content.Context
+import android.text.Editable
+import android.text.TextWatcher
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -61,11 +63,12 @@ class MainActivity: Activity() {
         cfg=Config(this)
         page=saved?.getString("page") ?: intent.getStringExtra("page")?.takeIf { it in screenIds } ?: "home"
         if(Build.VERSION.SDK_INT>=30) window.setDecorFitsSystemWindows(false)
+        zoneEdit=saved?.takeIf { page=="zones" && it.containsKey("zoneEdit") }?.getInt("zoneEdit")?.takeIf { it==-1 || it in cfg.zones.indices }
         render()
         Health.schedule(this)
     }
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i); show(i.getStringExtra("page")?.takeIf { it in screenIds } ?: "home") }
-    override fun onSaveInstanceState(s: Bundle) { s.putString("page",page); super.onSaveInstanceState(s) }
+    override fun onSaveInstanceState(s: Bundle) { s.putString("page",page); zoneEdit?.let { s.putInt("zoneEdit",it) }; super.onSaveInstanceState(s) }
     override fun onResume() {
         super.onResume(); Sounds.channels(this); Health.check(this,false)
         if(page=="home") render()
@@ -301,32 +304,55 @@ class MainActivity: Activity() {
                 add(box,button("עריכה · ${zone.name}") { zoneEdit=i; render() },6)
                 add(box,button("מחיקה · ${zone.name}") {
                     AlertDialog.Builder(this).setTitle("למחוק את ${zone.name}?").setMessage("זמן הנסיעה ייבדק לאירועים באזור, אם אין אזור אחר שמכסה אותם.")
-                        .setPositiveButton("מחק") { _,_ -> cfg.zones=cfg.zones.filterIndexed { n,_ -> n!=i }; render() }.setNegativeButton("ביטול",null).show()
+                        .setPositiveButton("מחק") { _,_ -> cfg.putZoneDraft(zone,null); cfg.zones=cfg.zones.filterIndexed { n,_ -> n!=i }; render() }.setNegativeButton("ביטול",null).show()
                 },5)
             }
-            add(box,button("צייר אזור חדש",true) { zoneEdit=-1; render() },12)
+            add(box,button(if(cfg.zoneDraft(null)!=null) "המשך טיוטת אזור חדש" else "צייר אזור חדש",true) { zoneEdit=-1; render() },12)
             return
         }
         val zone=z.getOrNull(editing)
+        val draft=cfg.zoneDraft(zone)
         header(if(zone==null) "אזור חדש" else "עריכת אזור", "הקש לפי הסדר על שלוש פינות או יותר. גרור פינה כדי להזיז אותה.")
         val box=card()
         val hasStreetKey=cfg.viewKey()!=null
         val pictureStatus=text(if(hasStreetKey) MapStatus.LOADING.text else MapStatus.NEED_KEY.text,15f,SECONDARY)
         add(box,pictureStatus,8)
-        val map=ZoneMapView(this,z.filterIndexed { idx,_ -> idx!=editing },zone?.vertices.orEmpty(),StaticGoogleLayer(this,cfg),hasStreetKey)
+        val map=ZoneMapView(this,z.filterIndexed { idx,_ -> idx!=editing },draft?.points ?: zone?.vertices.orEmpty(),StaticGoogleLayer(this,cfg),hasStreetKey)
+        map.restoreCamera(draft?.camera)
         if(!hasStreetKey) add(box,button("הגדר רקע רחובות",true) { openStreetSection=true; show("settings") },7)
         val refresh=button("טען את המפה מחדש") { map.retry() }.apply { visibility=View.GONE }
-        map.onStatus={ state ->
-            pictureStatus.text=state.text
-            refresh.visibility=if(hasStreetKey && state !in listOf(MapStatus.READY,MapStatus.LOADING)) View.VISIBLE else View.GONE
-        }
+        var mapStatus=if(hasStreetKey) MapStatus.LOADING else MapStatus.NEED_KEY
+        var syncNavigation: ()->Unit={}
+        map.onStatus={ state -> mapStatus=state; syncNavigation() }
         add(box,map,10,dp(if(hasStreetKey) 340 else 175))
         add(box,refresh,7)
         val summary=text("${map.points.size} נקודות",14f,TEAL,true)
-        map.changed={ summary.text="${map.points.size} נקודות" }; add(box,summary,7)
+        add(box,summary,7)
         val actions=LinearLayout(this).apply { layoutDirection=View.LAYOUT_DIRECTION_RTL }
-        fun mapButton(s: String, act:()->Unit) { actions.addView(button(s,action=act),LinearLayout.LayoutParams(0,dp(48),1f).apply { marginEnd=dp(4) }) }
-        mapButton("התקרב") { map.zoom(1) }; mapButton("התרחק") { map.zoom(-1) }; mapButton("בטל נקודה") { map.undo() }; add(box,actions,8)
+        fun mapButton(s: String, act:()->Unit): Button = button(s,action=act).also {
+            actions.addView(it,LinearLayout.LayoutParams(0,dp(48),1f).apply { marginEnd=dp(4) }) }
+        val closer=mapButton("התקרב") { map.zoom(1) }
+        val farther=mapButton("התרחק") { map.zoom(-1) }
+        val undo=mapButton("בטל נקודה") { map.undo() }
+        add(box,actions,8)
+        val moveButton=button("הזז מפה") {
+            if(map.navigationPending()) map.applyNavigation() else map.beginNavigation()
+            syncNavigation()
+        }
+        val cancelMove=button("בטל הזזה") { map.cancelNavigation(); syncNavigation() }
+        if(hasStreetKey) { add(box,moveButton,7); add(box,cancelMove,6) }
+        syncNavigation={
+            val moving=map.navigationPending()
+            pictureStatus.text=if(moving) "גרור או התקרב, ואז לחץ על ״טען תצוגה חדשה״. זו תצוגה מקדימה. רחובות מחוץ לתמונה יופיעו לאחר הטעינה." else mapStatus.text
+            moveButton.text=if(moving) "טען תצוגה חדשה" else "הזז מפה"
+            moveButton.isEnabled=mapStatus!=MapStatus.LOADING
+            cancelMove.visibility=if(moving) View.VISIBLE else View.GONE
+            refresh.visibility=if(hasStreetKey && !moving && mapStatus !in listOf(MapStatus.READY,MapStatus.LOADING,MapStatus.LOCAL_QUOTA,MapStatus.PROVIDER_QUOTA)) View.VISIBLE else View.GONE
+            closer.visibility=if(moving || !hasStreetKey) View.VISIBLE else View.GONE
+            farther.visibility=closer.visibility
+            undo.visibility=if(moving) View.GONE else View.VISIBLE
+        }
+        syncNavigation()
         add(box,button("נקה נקודות") { map.clear() },6)
         add(box,button("מצא כתובת על המפה") {
             if(!hasStreetKey) { openStreetSection=true; show("settings"); return@button }
@@ -378,16 +404,34 @@ class MainActivity: Activity() {
             map.layoutParams=map.layoutParams.apply { height=dp(340) }
             map.useGrid(); pictureStatus.text="מצב ידני: רשת קואורדינטות ללא רקע רחובות."
         },6)
-        paragraph(box,"גרור להזזת המפה. התמונה מתעדכנת אחרי השחרור. אפשר להתקרב בשתי אצבעות או בכפתורים.",8)
+        paragraph(box,"סמן וערוך פינות בלי לטעון תמונה חדשה. כדי לשנות תצוגה, לחץ ״הזז מפה״. טיוטת הנקודות נשמרת במכשיר, ללא תמונת המפה.",8)
         paragraph(box,"המפה שולחת ל-Google את מרכז התצוגה וההגדלה, והחיפוש שולח את הכתובת שהזנת. פינות האזור נשמרות במכשיר.",7)
-        val name=field(box,"שם האזור",zone?.name.orEmpty())
+        val name=field(box,"שם האזור",draft?.name ?: zone?.name.orEmpty())
+        fun persistDraft() {
+            val vertices=map.points.toList()
+            val title=name.text.toString()
+            if(title!=zone?.name.orEmpty() || vertices!=zone?.vertices.orEmpty()) cfg.putZoneDraft(zone,ZoneDraft(title,vertices,map.camera()))
+            else if(cfg.zoneDraft(zone)!=null) cfg.putZoneDraft(zone,null)
+        }
+        map.changed={ summary.text="${map.points.size} נקודות" }
+        map.settled={ persistDraft() }
+        name.addTextChangedListener(object: TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int) {}
+            override fun onTextChanged(s: CharSequence?,start: Int,before: Int,count: Int) {}
+            override fun afterTextChanged(s: Editable?) { persistDraft() }
+        })
         add(box,button("שמור אזור",true) {
             if(name.text.toString().trim().length !in 1..50) { name.error="יש להזין שם של 1 עד 50 תווים"; return@button }
             if(!Geometry.valid(map.points)) { toast("סמן לפחות שלוש פינות שונות, בלי שקווים יחצו זה את זה"); return@button }
             val newZone=Zone(name.text.toString().trim(),map.points.toList())
             cfg.zones=z.toMutableList().apply { if(editing>=0) set(editing,newZone) else add(newZone) }
-            zoneEdit=null; render()
+            cfg.putZoneDraft(zone,null); zoneEdit=null; render()
         },13)
+        add(box,button("מחק טיוטה") {
+            AlertDialog.Builder(this).setTitle("למחוק את הטיוטה?").setMessage("האזורים השמורים לא ישתנו.")
+                .setPositiveButton("מחק") { _,_ -> cfg.putZoneDraft(zone,null); zoneEdit=null; render() }
+                .setNegativeButton("ביטול",null).show()
+        },6)
         add(box,button("חזרה לאזורים") { zoneEdit=null; render() },6)
     }
     private fun journal() {

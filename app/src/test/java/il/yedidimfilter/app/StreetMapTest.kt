@@ -85,7 +85,8 @@ class StreetMapTest {
         assertEquals(expected.lon,view.points.first().lon,1e-8)
         click(view,250f,view.height-2f); assertEquals(3,view.points.size)
         renderFixture(view)
-        view.zoom(1); view.zoom(1); click(view,285f,440f)
+        view.beginNavigation(); view.zoom(1); view.zoom(1); click(view,285f,440f)
+        assertEquals(1,count.get()); view.applyNavigation()
         assertEquals(3,view.points.size)
         waitFor { count.get()>=2 && seen.get().zoom==f.zoom+2 }
         assertEquals(2,count.get())
@@ -105,13 +106,108 @@ class StreetMapTest {
         val state=AtomicReference<MapStatus>(); view.onStatus={ state.set(it) }
         a.setContentView(view); size(view)
         waitFor { state.get()==MapStatus.READY }
-        view.zoom(1); click(view,100f,120f); assertTrue(view.points.isEmpty())
+        view.beginNavigation(); view.zoom(1); view.applyNavigation(); click(view,100f,120f); assertTrue(view.points.isEmpty())
         waitFor { state.get()==MapStatus.OFFLINE }
         click(view,110f,123f)
         val f=first.get()
         val expected=f.at(110.0*f.width/view.width,123.0*f.height/view.height)
         assertEquals(expected.lat,view.points.single().lat,1e-8)
         assertEquals(expected.lon,view.points.single().lon,1e-8)
+    }
+    @Test fun drawingAndQuotaDenialKeepLabeledRasterAndExactOldCoordinates() {
+        val a=Robolectric.buildActivity(Activity::class.java).setup().get()
+        val reads=AtomicInteger(); val first=AtomicReference<MapFrame>(); val status=AtomicReference<MapStatus>()
+        val provider=StreetLayer { frame -> when(reads.incrementAndGet()) {
+            1 -> { first.set(frame); MapImage(MapStatus.READY,fixture(frame)) }
+            2 -> MapImage(MapStatus.PROVIDER_QUOTA)
+            else -> MapImage(MapStatus.LOCAL_QUOTA)
+        } }
+        val layout=android.widget.LinearLayout(a).apply { orientation=android.widget.LinearLayout.VERTICAL }
+        val banner=android.widget.TextView(a).apply { textSize=16f; setTextColor(android.graphics.Color.BLACK); setPadding(10,8,10,8); textDirection=View.TEXT_DIRECTION_RTL }
+        val footer=android.widget.TextView(a).apply { textSize=16f; setTextColor(android.graphics.Color.BLACK); setPadding(10,8,10,8); textDirection=View.TEXT_DIRECTION_RTL }
+        val view=ZoneMapView(a,emptyList(),emptyList(),provider,true)
+        view.onStatus={ status.set(it); banner.text=it.text }
+        view.changed={ footer.text="${view.points.size} נקודות · ניתן לשמור אזור" }
+        layout.setBackgroundColor(android.graphics.Color.WHITE)
+        layout.addView(banner,-1,106); layout.addView(view,-1,620); layout.addView(footer,-1,60)
+        a.setContentView(layout)
+        layout.measure(View.MeasureSpec.makeMeasureSpec(620,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(786,View.MeasureSpec.EXACTLY))
+        layout.layout(0,0,620,786)
+        waitFor { status.get()==MapStatus.READY }
+        repeat(30) { click(view,160f,192f); view.undo() }
+        val f=first.get()
+        click(view,160f,192f); click(view,520f,207f); click(view,440f,505f)
+        drag(view,160f,192f,206f,243f)
+        drag(view,250f,275f,450f,306f) // moving empty space while drawing must not pan
+        assertTrue(Geometry.valid(view.points))
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(700))
+        assertEquals(1,reads.get()); assertEquals(MapStatus.READY,status.get())
+        val amended=f.at(206.0*f.width/view.width,243.0*f.height/view.height)
+        assertEquals(amended.lat,view.points.first().lat,1e-8)
+        assertEquals(amended.lon,view.points.first().lon,1e-8)
+        renderFixture(layout,"yedidim-map-draw-mode.png")
+        view.beginNavigation(); view.zoom(1)
+        val beforeDrag=view.screenPosition(view.points.first())!!
+        val now=android.os.SystemClock.uptimeMillis()
+        for((action,x,y) in listOf(Triple(MotionEvent.ACTION_DOWN,250f,275f),Triple(MotionEvent.ACTION_MOVE,290f,306f))) {
+            MotionEvent.obtain(now,now+12,action,x,y,0).also { view.dispatchTouchEvent(it); it.recycle() }
+        }
+        assertEquals(beforeDrag.x+40,view.screenPosition(view.points.first())!!.x,0.001)
+        assertEquals(beforeDrag.y+31,view.screenPosition(view.points.first())!!.y,0.001)
+        assertEquals(1,reads.get())
+        banner.text="תצוגה מקדימה, לפני טעינה"
+        renderFixture(layout,"yedidim-map-preview.png")
+        MotionEvent.obtain(now,now+24,MotionEvent.ACTION_UP,290f,306f,0).also { view.dispatchTouchEvent(it); it.recycle() }
+        assertEquals(beforeDrag.x+40,view.screenPosition(view.points.first())!!.x,0.1)
+        assertEquals(1,reads.get())
+        view.applyNavigation()
+        waitFor { status.get()==MapStatus.PROVIDER_QUOTA }
+        assertEquals(2,reads.get()); assertTrue(view.isLoaded())
+        click(view,210f,474f)
+        val expected=f.at(210.0*f.width/view.width,474.0*f.height/view.height)
+        assertEquals(expected.lat,view.points.last().lat,1e-8); assertEquals(expected.lon,view.points.last().lon,1e-8)
+        assertTrue(Geometry.valid(view.points))
+        renderFixture(layout,"yedidim-map-provider-quota.png")
+        view.beginNavigation(); view.zoom(-1); view.applyNavigation()
+        waitFor { status.get()==MapStatus.LOCAL_QUOTA }
+        assertEquals(3,reads.get()); assertTrue(view.isLoaded()); assertTrue(Geometry.valid(view.points))
+        renderFixture(layout,"yedidim-map-local-quota.png")
+        assertEquals(4,view.points.size)
+    }
+    @Test fun hardLocalCapBlocksConnectionAndHttp429IsProviderQuota() {
+        val a=Robolectric.buildActivity(Activity::class.java).setup().get()
+        val cfg=Config(a); val reads=AtomicInteger()
+        val layer=StaticGoogleLayer(a,cfg,{"fixture-key-not-real"},{true}) {
+            reads.incrementAndGet()
+            object: java.net.HttpURLConnection(java.net.URL("https://example.invalid/")) {
+                override fun getResponseCode(): Int=429
+                override fun usingProxy(): Boolean=false
+                override fun connect() {}
+                override fun disconnect() {}
+            }
+        }
+        repeat(30) { assertEquals(MapStatus.PROVIDER_QUOTA,layer.load(MapFrame.frame(MapFrame.regionCenter,15,365,340)).status) }
+        repeat(2) { assertEquals(MapStatus.LOCAL_QUOTA,layer.load(MapFrame.frame(MapFrame.regionCenter,15,365,340)).status) }
+        assertEquals(30,reads.get())
+    }
+    @Test fun editorDraftAndSavedAreasAreIndependentAndRestoreCorrectCamera() {
+        val a=Robolectric.buildActivity(Activity::class.java).setup().get()
+        val cfg=Config(a)
+        val saved=Zone("אזור לדוגמה",listOf(Point(31.1,35.1),Point(31.11,35.1),Point(31.11,35.11)))
+        cfg.zones=listOf(saved); cfg.trial=false; cfg.minutes=19
+        val draft=ZoneDraft("טיוטה",listOf(Point(31.2,35.2),Point(31.22,35.22)),MapCamera(MapFrame.regionCenter,16))
+        cfg.putZoneDraft(saved,draft)
+        val after=Config(a)
+        assertEquals(listOf(saved),after.zones); assertFalse(after.trial); assertEquals(19,after.minutes)
+        assertEquals(draft,after.zoneDraft(saved)); assertNull(after.zoneDraft(null))
+        after.putZoneDraft(saved,null)
+        assertNull(Config(a).zoneDraft(saved)); assertEquals(listOf(saved),Config(a).zones)
+    }
+    private fun drag(view: View,x: Float,y: Float,xx: Float,yy: Float) {
+        val now=android.os.SystemClock.uptimeMillis()
+        listOf(Triple(MotionEvent.ACTION_DOWN,x,y),Triple(MotionEvent.ACTION_MOVE,xx,yy),Triple(MotionEvent.ACTION_UP,xx,yy)).forEachIndexed { i,e ->
+            MotionEvent.obtain(now,now+i*12L,e.first,e.second,e.third,0).also { view.dispatchTouchEvent(it); it.recycle() }
+        }
     }
     private fun size(view: View) {
         view.measure(View.MeasureSpec.makeMeasureSpec(620,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(620,View.MeasureSpec.EXACTLY))
@@ -149,11 +245,11 @@ class StreetMapTest {
         p.color=Color.DKGRAY;p.textSize=22f;c.drawText("איור בדיקה בלבד · לא מפה חיה",32f,bmp.height-24f,p)
         return bmp
     }
-    private fun renderFixture(view: View) {
+    private fun renderFixture(view: View,filename: String="yedidim-map-test-fixture.png") {
         val dir=System.getProperty("yd.screens") ?: return
         val bmp=Bitmap.createBitmap(view.width,view.height,Bitmap.Config.ARGB_8888)
         view.draw(Canvas(bmp))
-        val file=File(dir,"yedidim-map-test-fixture.png")
+        val file=File(dir,filename)
         file.parentFile?.mkdirs(); file.outputStream().use { assertTrue(bmp.compress(Bitmap.CompressFormat.PNG,100,it)) }
         bmp.recycle()
     }

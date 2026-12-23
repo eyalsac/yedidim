@@ -14,6 +14,7 @@ internal class ZoneMapView(ctx: Context,private val prior: List<Zone>,initial: L
     private val layer: StreetLayer, private val enabled: Boolean): View(ctx) {
     val points=initial.toMutableList()
     var changed: ()->Unit={}
+    var settled: ()->Unit={}
     var onStatus: (MapStatus)->Unit={}
     private val dp=resources.displayMetrics.density
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -26,35 +27,57 @@ internal class ZoneMapView(ctx: Context,private val prior: List<Zone>,initial: L
     private var serial=0
     private var pending: Future<*>?=null
     private var manual=false
+    private var navigating=false
+    private var failedCamera: MapFrame?=null
+    private var initialCamera: MapCamera?=null
+    fun camera(): MapCamera?=(shown ?: desired)?.let { MapCamera(it.center,it.zoom) }
+    fun restoreCamera(camera: MapCamera?) { initialCamera=camera }
+    fun navigationPending(): Boolean=navigating
+    fun beginNavigation() { if(!dirty && enabled && !manual && desired!=null) {
+        val f=shown ?: desired!!
+        desired=MapFrame.frame(f.center,f.zoom,(width/dp).roundToInt().coerceIn(1,640),(height/dp).roundToInt().coerceIn(1,640))
+        navigating=true; invalidate()
+    } }
+    fun applyNavigation() { if(navigating) { navigating=false; request() } }
+    fun cancelNavigation() { if(navigating) { navigating=false; desired=shown ?: desired; invalidate() } }
     private var frameStatus=if(enabled) MapStatus.LOADING else MapStatus.NEED_KEY
     private var nextLoad=Runnable { load() }
     private var downX=0f; private var downY=0f; private var lastX=0f; private var lastY=0f
     private var moved=false; private var pinch=false; private var picked=-1
     private var pinchScale=1f; private var pinchX=0f; private var pinchY=0f
     private var startFrame: MapFrame?=null
+    private var liveX=0f; private var liveY=0f; private var liveScale=1f
     private var beforeDrag: Point?=null
     private val detector=ScaleGestureDetector(ctx,object: ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(g: ScaleGestureDetector): Boolean { pinch=true; picked=-1; pinchScale=1f; return true }
-        override fun onScale(g: ScaleGestureDetector): Boolean { pinchScale*=g.scaleFactor; pinchX=g.focusX; pinchY=g.focusY; return true }
+        override fun onScale(g: ScaleGestureDetector): Boolean {
+            pinchScale*=g.scaleFactor; pinchX=g.focusX; pinchY=g.focusY
+            if(navigating) { liveScale=pinchScale.coerceIn(0.125f,8f); liveX=0f; liveY=0f; invalidate() }
+            return true
+        }
     })
     init {
         isClickable=true; isFocusable=true
+        detector.isQuickScaleEnabled=false; detector.isStylusScaleEnabled=false
         contentDescription="מפת אזור. הקש כדי להוסיף פינה, גרור פינה כדי לערוך אותה."
     }
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
         super.onSizeChanged(w,h,oldw,oldh)
         if(w<=0 || h<=0) return
         val mw=(w/dp).roundToInt().coerceIn(1,640); val mh=(h/dp).roundToInt().coerceIn(1,640)
-        desired=desired?.let { MapFrame.frame(it.center,it.zoom,mw,mh) } ?: MapFrame.fit(points,mw,mh)
-        if(shown?.width!=mw || shown?.height!=mh) { pixels=null; shown=null; loaded=false }
-        if(enabled && !manual) request()
+        if(desired==null) {
+            desired=initialCamera?.let { MapFrame.frame(it.center,it.zoom,mw,mh) } ?: MapFrame.fit(points,mw,mh)
+            if(enabled && !manual) request()
+        }
+        // Keep the exact raster/frame through window resizes; both use the same view transform.
+        invalidate()
     }
     override fun onDetachedFromWindow() {
         serial++; removeCallbacks(nextLoad); pending?.cancel(true); pending=null
         pixels=null; shown=null; loaded=false
         super.onDetachedFromWindow()
     }
-    fun retry() { if(enabled) {manual=false; request()} else state(MapStatus.NEED_KEY) }
+    fun retry() { if(enabled && !navigating && !dirty) { manual=false; failedCamera?.let { desired=it }; request() } else if(!enabled) state(MapStatus.NEED_KEY) }
     fun useGrid() {
         serial++; removeCallbacks(nextLoad); pending?.cancel(true); pending=null
         manual=true; pixels=null; shown=null; loaded=false
@@ -63,23 +86,24 @@ internal class ZoneMapView(ctx: Context,private val prior: List<Zone>,initial: L
     fun isLoaded(): Boolean=loaded && pixels!=null && shown!=null
     fun zoom(steps: Int) {
         val f=desired ?: return
+        if(!manual && !navigating) return
         desired=f.zoomAt(steps,f.width/2.0,f.height/2.0)
-        if(enabled && !manual) request() else invalidate()
+        invalidate()
     }
     fun center(p: Point,zoom: Int=16) {
         val f=desired ?: return
         desired=MapFrame.frame(p,zoom,f.width,f.height)
-        if(enabled && !manual) request() else invalidate()
+        if(enabled && !manual && !navigating) request() else invalidate()
     }
-    fun addPoint(p: Point) { if(points.size<100 && p.valid) { points+=p; changed(); invalidate() } }
-    fun undo() { if(points.isNotEmpty()) points.removeAt(points.lastIndex); changed(); invalidate() }
-    fun clear() { points.clear(); changed(); invalidate() }
+    fun addPoint(p: Point) { if(points.size<100 && p.valid) { points+=p; changed(); settled(); invalidate() } }
+    fun undo() { if(points.isNotEmpty()) points.removeAt(points.lastIndex); changed(); settled(); invalidate() }
+    fun clear() { points.clear(); changed(); settled(); invalidate() }
     private fun state(s: MapStatus) { frameStatus=s; onStatus(s); invalidate() }
     private fun request() {
         if(!enabled || manual) return
         if(desired==shown && pixels!=null) {
             serial++; removeCallbacks(nextLoad); pending?.cancel(true); pending=null; loaded=true; dirty=false
-            state(MapStatus.READY); return
+            failedCamera=null; state(MapStatus.READY); return
         }
         // Scope all refreshes to editor interactions. Each burst of zoom taps sends at most one image request.
         serial++; removeCallbacks(nextLoad); pending?.cancel(true); pending=null; dirty=true
@@ -95,33 +119,52 @@ internal class ZoneMapView(ctx: Context,private val prior: List<Zone>,initial: L
                 val image=result.bitmap
                 dirty=false; pending=null
                 if(result.status==MapStatus.READY && image!=null) {
-                    shown=camera; pixels=image; loaded=true; state(MapStatus.READY)
+                    shown=camera; pixels=image; loaded=true; failedCamera=null; state(MapStatus.READY); settled()
                 } else {
                     if(image!=null) image.recycle()
+                    failedCamera=camera
+                    desired=shown ?: camera
                     state(result.status.takeUnless { it==MapStatus.READY } ?: MapStatus.INVALID)
                 }
             }
         }
     }
     private fun viewport(): MapFrame?=if (!manual && shown!=null) shown else desired.takeIf { manual }
+    private fun previewFrame(): MapFrame?=if(navigating || dirty) desired else shown
+    internal fun screenPosition(p: Point): PairXY?=(previewFrame() ?: viewport())?.let { camera ->
+        PairXY((pinchX+(x(p,camera)-pinchX)*liveScale+liveX).toDouble(),(pinchY+(y(p,camera)-pinchY)*liveScale+liveY).toDouble())
+    }
     private fun x(p: Point,camera: MapFrame)=(camera.pixel(p).x*width/camera.width).toFloat()
     private fun y(p: Point,camera: MapFrame)=(camera.pixel(p).y*height/camera.height).toFloat()
     private fun point(x: Float,y: Float,camera: MapFrame): Point=camera.at(x*camera.width.toDouble()/width,y*camera.height.toDouble()/height)
     override fun onDraw(canvas: Canvas) {
-        val f=viewport()
+        val original=shown
         val bmp=pixels
         canvas.drawColor(Color.rgb(232,237,228))
-        if(bmp!=null && !manual && shown!=null) {
+        if(bmp!=null && !manual && original!=null) {
+            val f=previewFrame() ?: original
+            val isPreview=f!=original || liveX!=0f || liveY!=0f || liveScale!=1f
             paint.style=Paint.Style.FILL; paint.color=Color.WHITE
-            // Draw the entire image. The lower attribution band is never covered by controls or polygons.
-            canvas.drawBitmap(bmp,null,RectF(0f,0f,width.toFloat(),height.toFloat()),paint)
-        }
-        if(manual && f!=null) drawGrid(canvas,f)
-        if(f!=null) {
+            if(!isPreview) canvas.drawBitmap(bmp,null,RectF(0f,0f,width.toFloat(),height.toFloat()),paint)
             canvas.save()
-            if(!manual && bmp!=null) canvas.clipRect(0f,0f,width.toFloat(),editableHeight())
+            canvas.clipRect(0f,0f,width.toFloat(),editableHeight())
+            if(isPreview) {
+                canvas.translate(liveX,liveY)
+                canvas.scale(liveScale,liveScale,pinchX,pinchY)
+                val a=original.at(0.0,0.0); val b=original.at(original.width.toDouble(),original.height.toDouble())
+                canvas.drawBitmap(bmp,null,RectF(x(a,f),y(a,f),x(b,f),y(b,f)),paint)
+            }
             prior.forEach { polygon(canvas,it.vertices,false,f) }; polygon(canvas,points,true,f)
             canvas.restore()
+            // Provider attribution is always drawn intact in its original full-width band, not zoomed, cropped or overlaid.
+            if(isPreview) {
+                canvas.save(); canvas.clipRect(0f,editableHeight(),width.toFloat(),height.toFloat())
+                paint.style=Paint.Style.FILL; paint.color=Color.WHITE
+                canvas.drawBitmap(bmp,null,RectF(0f,0f,width.toFloat(),height.toFloat()),paint)
+                canvas.restore()
+            }
+        } else if(manual) viewport()?.let { f ->
+            drawGrid(canvas,f); prior.forEach { polygon(canvas,it.vertices,false,f) }; polygon(canvas,points,true,f)
         }
         if(bmp==null && !manual) {
             paint.style=Paint.Style.FILL; paint.color=Color.rgb(73,90,79); paint.textSize=15*dp
@@ -159,14 +202,15 @@ internal class ZoneMapView(ctx: Context,private val prior: List<Zone>,initial: L
     }
     override fun performClick(): Boolean { super.performClick(); return true }
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if(e.actionMasked==MotionEvent.ACTION_DOWN && (viewport()==null || (!manual && (dirty || e.y>editableHeight())))) return false
+        if(e.actionMasked==MotionEvent.ACTION_DOWN && (if(navigating) desired==null || e.y>editableHeight() else viewport()==null || (!manual && (dirty || e.y>editableHeight())))) return false
         detector.onTouchEvent(e)
         when(e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
-                val f=viewport() ?: return false; startFrame=f
+                val f=(if(navigating) desired else viewport()) ?: return false; startFrame=f
                 downX=e.x; downY=e.y; lastX=e.x; lastY=e.y; moved=false; pinch=false; pinchScale=1f
-                picked=points.indices.minByOrNull { i -> hypot(x(points[i],f)-e.x,y(points[i],f)-e.y) }
+                liveX=0f; liveY=0f; liveScale=1f
+                picked=if(navigating) -1 else points.indices.minByOrNull { i -> hypot(x(points[i],f)-e.x,y(points[i],f)-e.y) }
                     ?.takeIf { i -> hypot(x(points[i],f)-e.x,y(points[i],f)-e.y)<14*dp } ?: -1
                 beforeDrag=points.getOrNull(picked)
             }
@@ -178,31 +222,36 @@ internal class ZoneMapView(ctx: Context,private val prior: List<Zone>,initial: L
                 val f=startFrame ?: return true
                 if(hypot(e.x-downX,e.y-downY)>clickSlop) moved=true
                 lastX=e.x; lastY=e.y
+                if(navigating && moved) { liveX=e.x-downX; liveY=e.y-downY; invalidate() }
                 if(moved && picked>=0 && (manual || e.y<editableHeight())) {
                     points[picked]=point(e.x,e.y,f); changed(); invalidate()
                 }
             }
             MotionEvent.ACTION_UP -> {
                 val f=startFrame
+                liveX=0f; liveY=0f; liveScale=1f
                 if(f!=null) {
                     if(pinch) {
                         val steps=log2(pinchScale.coerceAtLeast(0.1f)).roundToInt().coerceIn(-3,3)
-                        if(steps!=0) { desired=f.zoomAt(steps,pinchX*f.width.toDouble()/width,pinchY*f.height.toDouble()/height); refreshGesture() }
-                    } else if(moved && picked<0) {
-                        desired=f.panBy((lastX-downX)*f.width.toDouble()/width,(lastY-downY)*f.height.toDouble()/height); refreshGesture()
-                    } else if(!moved && picked<0 && (manual || e.y<editableHeight())) {
+                        if(steps!=0 && (navigating || manual)) { desired=f.zoomAt(steps,pinchX*f.width.toDouble()/width,pinchY*f.height.toDouble()/height); invalidate() }
+                    } else if(moved && picked<0 && (navigating || manual)) {
+                        desired=f.panBy((lastX-downX)*f.width.toDouble()/width,(lastY-downY)*f.height.toDouble()/height); invalidate()
+                    } else if(!navigating && moved && picked>=0) {
+                        settled()
+                    } else if(!navigating && !moved && picked<0 && (manual || e.y<editableHeight())) {
                         addPoint(point(e.x,e.y,f)); performClick()
                     }
                 }
-                startFrame=null; beforeDrag=null
+                startFrame=null; beforeDrag=null; invalidate()
                 parent?.requestDisallowInterceptTouchEvent(false)
             }
             MotionEvent.ACTION_CANCEL -> {
                 if(picked>=0 && beforeDrag!=null) { points[picked]=beforeDrag!!; changed(); invalidate() }
+                liveX=0f; liveY=0f; liveScale=1f; invalidate()
                 startFrame=null; beforeDrag=null; parent?.requestDisallowInterceptTouchEvent(false)
             }
         }
         return true
     }
-    private fun refreshGesture() { if(enabled && !manual) request() else invalidate() }
+
 }

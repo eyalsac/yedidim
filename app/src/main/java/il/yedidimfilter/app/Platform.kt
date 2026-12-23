@@ -58,6 +58,29 @@ internal class Config(private val context: Context) {
         }.getOrDefault(emptyList())
         set(v) { p.edit().putString("zones",JSONArray().apply { v.forEach { zone -> put(JSONObject().put("name",zone.name)
             .put("vertices", JSONArray().apply { zone.vertices.forEach { put(JSONArray().put(it.lat).put(it.lon)) } })) } }.toString()).apply() }
+    private fun draftKey(zone: Zone?): String {
+        if(zone==null) return "zone_draft_new"
+        val content=JSONArray().put(zone.name).put(JSONArray().apply {
+            zone.vertices.forEach { put(JSONArray().put(it.lat).put(it.lon)) }
+        }).toString()
+        val id=MessageDigest.getInstance("SHA-256").digest(content.toByteArray())
+        return "zone_draft_"+Base64.encodeToString(id,Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+    fun zoneDraft(zone: Zone?): ZoneDraft? = runCatching {
+        val data=JSONObject(p.getString(draftKey(zone),null) ?: return null)
+        val array=data.getJSONArray("points")
+        val pts=(0 until array.length().coerceAtMost(100)).map { i -> array.getJSONArray(i).let { a -> Point(a.getDouble(0),a.getDouble(1)) } }.filter { it.valid }
+        val c=data.optJSONArray("camera")?.let { a -> MapCamera(Point(a.getDouble(0),a.getDouble(1)),a.getInt(2)) }
+            ?.takeIf { it.center.valid && it.zoom in 6..20 }
+        ZoneDraft(data.optString("name").take(50),pts,c)
+    }.getOrNull()
+    fun putZoneDraft(zone: Zone?,draft: ZoneDraft?) {
+        val edit=p.edit(); val k=draftKey(zone)
+        if(draft==null) edit.remove(k) else edit.putString(k,JSONObject().put("name",draft.name.take(50))
+            .put("points",JSONArray().apply { draft.points.take(100).forEach { put(JSONArray().put(it.lat).put(it.lon)) } })
+            .put("camera",draft.camera?.let { JSONArray().put(it.center.lat).put(it.center.lon).put(it.zoom) }).toString())
+        edit.apply()
+    }
     fun key(): String? = loadKey("key")
     fun viewKey(): String? = loadKey("street_key")
     fun saveKey(value: String) = saveSecret("key",value)

@@ -12,6 +12,8 @@ import java.net.URL
 import java.util.Locale
 import kotlin.math.*
 
+internal data class MapCamera(val center: Point,val zoom: Int)
+internal data class ZoneDraft(val name: String,val points: List<Point>,val camera: MapCamera?)
 internal data class PairXY(val x: Double,val y: Double)
 internal data class MapFrame(val center: Point,val zoom: Int,val width: Int,val height: Int) {
     init { require(center.valid && abs(center.lat)<=85 && zoom in 6..20 && width in 1..640 && height in 1..640) }
@@ -50,19 +52,25 @@ internal data class MapFrame(val center: Point,val zoom: Int,val width: Int,val 
 internal enum class MapStatus(val text: String) {
     NEED_KEY("כדי לראות רחובות ומקומות, הגדר מפתח לרקע הרחובות."), LOADING("טוען מפת רחובות…"),
     READY("מפת רחובות פעילה. הקש על המפה כדי להוסיף פינה."),
-    OFFLINE("אין אינטרנט. המפה לא עודכנה."), QUOTA("מכסת מפות הרחובות מוצתה."),
+    OFFLINE("אין אינטרנט. המפה לא עודכנה."),
+    LOCAL_QUOTA("מכסת המסנן להיום מוצתה (30 טעינות). אם המפה עדיין מוצגת, אפשר להמשיך לצייר ולשמור עליה."),
+    PROVIDER_QUOTA("גוגל הגבילה טעינות מפה. אם המפה עדיין מוצגת, אפשר להמשיך לצייר ולשמור עליה."),
     ACCESS("מפתח המפה נדחה. בדוק שהפעלת את Maps Static API, שהמפתח מוגבל לו, ושהבקשות ללא חתימה מותרות במכסה שקבעת."),
     INVALID("לא התקבלה מפת רחובות תקינה. נסה לטעון מחדש.");
 }
 internal data class MapImage(val status: MapStatus,val bitmap: Bitmap?=null)
 internal fun interface StreetLayer { fun load(frame: MapFrame): MapImage }
-internal class StaticGoogleLayer(private val ctx: Context,private val cfg: Config) : StreetLayer {
+internal class StaticGoogleLayer(private val ctx: Context,private val cfg: Config,
+    private val keyProvider: ()->String?=cfg::viewKey,
+    private val hasNetwork: ()->Boolean={ AndroidState.online(ctx) },
+    private val open: (Uri)->HttpURLConnection={ URL(it.toString()).openConnection() as HttpURLConnection }
+) : StreetLayer {
     override fun load(frame: MapFrame): MapImage {
-        val key=cfg.viewKey() ?: return MapImage(MapStatus.NEED_KEY)
-        if(!AndroidState.online(ctx)) return MapImage(MapStatus.OFFLINE)
-        try { cfg.debit("static_map",30) } catch(e: GeoFailure) { return MapImage(if(e.why==Why.QUOTA) MapStatus.QUOTA else MapStatus.INVALID) }
+        val key=keyProvider() ?: return MapImage(MapStatus.NEED_KEY)
+        if(!hasNetwork()) return MapImage(MapStatus.OFFLINE)
+        try { cfg.debit("static_map",30) } catch(e: GeoFailure) { return MapImage(if(e.why==Why.QUOTA) MapStatus.LOCAL_QUOTA else MapStatus.INVALID) }
         val uri=requestUri(frame,key)
-        val c=URL(uri.toString()).openConnection() as HttpURLConnection
+        val c=runCatching { open(uri) }.getOrElse { return MapImage(MapStatus.INVALID) }
         val limit=Deadline({SystemClock.elapsedRealtime()},12_000)
         try {
             c.connectTimeout=4600; c.readTimeout=4600; c.instanceFollowRedirects=false; c.useCaches=false
@@ -70,7 +78,7 @@ internal class StaticGoogleLayer(private val ctx: Context,private val cfg: Confi
             val fingerprint=AndroidState.cert(ctx)
             if(fingerprint.isNotBlank()) c.setRequestProperty("X-Android-Cert",fingerprint)
             val code=c.responseCode
-            if(code==429) return MapImage(MapStatus.QUOTA)
+            if(code==429) return MapImage(MapStatus.PROVIDER_QUOTA)
             if(code==401 || code==403) return MapImage(MapStatus.ACCESS)
             if(code!=200 || c.getHeaderField("X-Staticmap-API-Warning")!=null ||
                 c.contentType?.startsWith("image/")!=true) return MapImage(MapStatus.INVALID)
@@ -85,7 +93,7 @@ internal class StaticGoogleLayer(private val ctx: Context,private val cfg: Confi
             val bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.size) ?: return MapImage(MapStatus.INVALID)
             return MapImage(MapStatus.READY,bitmap)
         } catch (_: SocketTimeoutException) { return MapImage(MapStatus.INVALID) }
-          catch (_: Exception) { return MapImage(if(AndroidState.online(ctx)) MapStatus.INVALID else MapStatus.OFFLINE) }
+          catch (_: Exception) { return MapImage(if(hasNetwork()) MapStatus.INVALID else MapStatus.OFFLINE) }
         finally { c.disconnect() }
     }
     companion object {
