@@ -21,8 +21,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install Android SDK components
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Install pinned Android SDK components
+        shell: bash
+        run: |
+          sdk="$RUNNER_TEMP/yedidim-android-sdk"
+          bash .github/scripts/setup-android-sdk.sh "$sdk"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
       - name: Test and lint
         run: ./gradlew --no-daemon testDebugUnitTest lintRelease
       - name: Build and verify signed APK
