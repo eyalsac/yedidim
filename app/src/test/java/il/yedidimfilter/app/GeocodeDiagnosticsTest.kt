@@ -1,0 +1,80 @@
+package il.yedidimfilter.app
+
+import android.net.Uri
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[29])
+class GeocodeDiagnosticsTest {
+    private val c=Candidate("שדרת הדוגמה","25","עיר בדיקה")
+    private val full="רחוב שדרת הדוגמה 25, עיר בדיקה, ישראל"
+    private val p=Point(31.0,34.0)
+    private fun component(long:String,short:String,type:String)=JSONObject().put("long_name",long).put("short_name",short).put("types",JSONArray().put(type))
+    private fun fixture(kind:String="ROOFTOP", partial:Boolean=false, city:String=c.city, number:String=c.number, country:String="IL", lat:Double=p.lat)=
+        JSONObject().put("partial_match",partial)
+            .put("geometry",JSONObject().put("location_type",kind).put("location",JSONObject().put("lat",lat).put("lng",p.lon)))
+            .put("address_components",JSONArray().put(component(c.street,c.street,"route")).put(component(number,number,"street_number"))
+                .put(component(city,city,"locality")).put(component("ישראל",country,"country")))
+    private fun ok(vararg items: JSONObject)=JSONObject().put("status","OK").put("results",JSONArray().apply { items.forEach { put(it) } })
+    @Test fun v3RequestSpecifiesCountryExactlyOnceWithoutChangingTestInput() {
+        assertEquals(c,AddressParser.parse(full).single())
+        assertTrue(AddressParser.parse("שדרת הדוגמה 25, עיר בדיקה").isEmpty())
+        val uri=Uri.parse(GoogleMaps.geocodeUrl(c,"fixture-key-not-real"))
+        assertEquals("https",uri.scheme)
+        assertEquals("maps.googleapis.com",uri.host)
+        assertEquals("/maps/api/geocode/json",uri.path)
+        assertEquals("he",uri.getQueryParameter("language"))
+        assertEquals(listOf("country:IL"),uri.getQueryParameters("components"))
+        assertEquals("שדרת הדוגמה 25, עיר בדיקה",uri.getQueryParameter("address")!!.replace('+',' '))
+        assertEquals(setOf("language","components","address","key"),uri.queryParameterNames)
+    }
+    @Test fun googleResponseStillRequiresOneDistinctStrictHebrewMatch() {
+        for((obj,expected) in listOf(
+            JSONObject().put("status","ZERO_RESULTS") to GeocodeStatus.ZERO,
+            ok() to GeocodeStatus.EMPTY,
+            ok(fixture(partial=true)) to GeocodeStatus.PARTIAL,
+            ok(fixture(kind="RANGE_INTERPOLATED")) to GeocodeStatus.NOT_ROOFTOP,
+            ok(fixture(city="עיר אחרת")) to GeocodeStatus.COMPONENT,
+            ok(fixture(number="25א")) to GeocodeStatus.COMPONENT,
+            ok(fixture(country="US")) to GeocodeStatus.COMPONENT,
+            ok(fixture(lat=91.0)) to GeocodeStatus.COORDINATES,
+            ok(fixture(),fixture(lat=31.001)) to GeocodeStatus.MULTIPLE)) {
+            val result=GoogleMaps.response(obj,c)
+            assertEquals(expected,result.status); assertNull(result.point)
+            val d=runFilter { GoogleMaps.response(obj,it).point?.let { p -> it to p } }
+            assertEquals(Why.PLACE,d.why); assertTrue(d.forward); assertNull(d.seconds)
+        }
+        assertEquals(GeocodeCheck(GeocodeStatus.EXACT,p),GoogleMaps.response(ok(fixture(),fixture(),fixture(partial=true)),c))
+    }
+    @Test fun providerDenialRemainsAKeyFailureAndNeverProvidesEta() {
+        for(code in listOf(401,403)) assertEquals(Why.KEY,assertThrows(GeoFailure::class.java) { GoogleMaps.requireOkHttp(code) }.why)
+        val d=runFilter { GoogleMaps.response(JSONObject().put("status","REQUEST_DENIED"),it).point?.let { p -> it to p } }
+        assertEquals(Why.KEY,d.why); assertTrue(d.forward); assertNull(d.seconds)
+        assertEquals(Why.QUOTA,assertThrows(GeoFailure::class.java) { GoogleMaps.requireOkHttp(429) }.why)
+    }
+    @Test fun routeFallbackAndMissingDurationFailOpenSilentlyWithoutFakeEta() {
+        val route=JSONObject().put("routes",JSONArray().put(JSONObject().put("duration","180.25s")))
+        assertEquals(180.25,GoogleMaps.trafficDuration(route))
+        val fallback=JSONObject(route.toString()).put("fallbackInfo",JSONObject().put("routingMode","FALLBACK_TRAFFIC_UNAWARE"))
+        for(json in listOf(fallback,JSONObject(),JSONObject().put("routes",JSONArray().put(JSONObject().put("duration","NaNs"))))) {
+            val maps=object: MapProvider {
+                override fun locate(candidates: List<Candidate>,limit: Deadline)=candidates.single() to p
+                override fun drivingSeconds(from: Point,to: Point,limit: Deadline)=GoogleMaps.trafficDuration(json)
+            }
+            val d=filter(maps)
+            assertEquals(Why.ROUTE,d.why); assertTrue(d.forward); assertNull(d.seconds)
+        }
+    }
+    private fun runFilter(locate: (Candidate)->Pair<Candidate,Point>?)=filter(object: MapProvider {
+        override fun locate(candidates:List<Candidate>,limit:Deadline) = locate(candidates.single())
+        override fun drivingSeconds(from:Point,to:Point,limit:Deadline):Double? = error("must not calculate a route")
+    })
+    private fun filter(maps:MapProvider)=Filter(maps,{true},{Fix(Point(31.001,34.001),5.0,0.0)})
+        .decide(Alert("פנצ׳ר",full),emptyList(),emptyList(),10,Deadline({0}))
+}

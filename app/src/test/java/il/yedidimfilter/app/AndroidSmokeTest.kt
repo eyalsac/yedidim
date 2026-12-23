@@ -65,6 +65,29 @@ class AndroidSmokeTest {
         val manager=a.getSystemService(android.app.NotificationManager::class.java)
         assertEquals(0,manager.activeNotifications.size)
     }
+    @Test fun diagnosticScreenRendersSafeMockProviderReasons() {
+        val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","test")).setup().get()
+        val root=a.findViewById<View>(android.R.id.content)
+        val edits=all(root).filterIsInstance<android.widget.EditText>()
+        edits[0].setText("פנצ׳ר (בדיקה)"); edits[1].setText("רחוב שדרת הדוגמה 25, עיר בדיקה, ישראל")
+        val canned=listOf(GeocodeStatus.ZERO to "geocode-no-result",GeocodeStatus.COMPONENT to "geocode-component",GeocodeStatus.MULTIPLE to "geocode-ambiguous")
+        for((status,shot) in canned) {
+            a.testFilterOverride={ report -> Filter(object: MapProvider {
+                override fun locate(candidates:List<Candidate>,limit:Deadline):Pair<Candidate,Point>? { report(status); return null }
+                override fun drivingSeconds(from:Point,to:Point,limit:Deadline):Double? = error("must not calculate a route")
+            },{true},{error("must not get location")}) }
+            assertEquals(true,all(root).filterIsInstance<Button>().first { it.text=="בדוק" }.performClick())
+            var result=""
+            repeat(35) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                result=all(root).filterIsInstance<TextView>().firstOrNull { it.text.contains(status.label) }?.text?.toString().orEmpty()
+                if(result.isEmpty()) Thread.sleep(18)
+            }
+            assertTrue(result.contains("זמן הנסיעה לא נבדק")); assertFalse(result.contains("Google Maps:"))
+            snapshot(a,shot)
+        }
+        assertEquals(0,a.getSystemService(android.app.NotificationManager::class.java).activeNotifications.size)
+    }
     @Test fun exactGoogleResultNeedsRooftopAndMatchingAddress() {
         val source=Candidate("אלמוני","10","עיר בדיקה")
         fun component(type:String,long:String,short:String=long)=JSONObject().put("types",org.json.JSONArray().put(type)).put("long_name",long).put("short_name",short)
