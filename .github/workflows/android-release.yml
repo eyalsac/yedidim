@@ -27,8 +27,19 @@ jobs:
           sdk="$RUNNER_TEMP/yedidim-android-sdk"
           bash .github/scripts/setup-android-sdk.sh "$sdk"
           printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
-      - name: Test and lint
-        run: ./gradlew --no-daemon testDebugUnitTest lintRelease
+      - name: Fetch pinned Robolectric SDK jars
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          sdk_jars="$RUNNER_TEMP/yedidim-robolectric-sdks"
+          bash .github/scripts/setup-robolectric-sdks.sh "$sdk_jars"
+          printf 'YD_ROBOLECTRIC_SDKS=%s\n' "$sdk_jars" >> "$GITHUB_ENV"
+      - name: Test
+        timeout-minutes: 8
+        run: ./gradlew --no-daemon --console=plain testDebugUnitTest
+      - name: Lint
+        timeout-minutes: 5
+        run: ./gradlew --no-daemon --console=plain lintRelease
       - name: Build and verify signed APK
         env:
           RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}

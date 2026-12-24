@@ -5,6 +5,11 @@ android {
         unitTests.all {
             it.maxHeapSize = "600m"
             it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+            providers.environmentVariable("YD_ROBOLECTRIC_SDKS").orNull?.let { sdkDir ->
+                it.systemProperty("robolectric.offline", "true")
+                it.systemProperty("robolectric.dependency.dir", sdkDir)
+            }
+            it.testLogging.events("passed", "skipped", "failed")
             providers.environmentVariable("YD_SCREENSHOTS").orNull?.let { path -> it.systemProperty("yd.screens", path) }
         }
     }
