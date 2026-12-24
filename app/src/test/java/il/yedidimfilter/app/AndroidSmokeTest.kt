@@ -49,6 +49,20 @@ class AndroidSmokeTest {
         snapshot(activity,"log")
         visit(activity,"test","הטקסט המלא")
     }
+    @Test fun driveTimeSettingDefaultsOnAndCanBeTurnedBackOn() {
+        val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","settings")).setup().get()
+        val root=a.findViewById<View>(android.R.id.content)
+        val toggle=all(root).filterIsInstance<android.widget.Switch>().single { it.text=="בדיקת זמן נסיעה ב-Google" }
+        val cfg=il.yedidimfilter.app.Config(a)
+        assertTrue(cfg.driveTime); assertTrue(toggle.isChecked)
+        val rules=cfg.rulesStamp()
+        toggle.performClick()
+        assertFalse(il.yedidimfilter.app.Config(a).driveTime); assertNotEquals(rules,cfg.rulesStamp())
+        snapshot(a,"settings-drive-time-off")
+        toggle.performClick()
+        assertTrue(il.yedidimfilter.app.Config(a).driveTime); assertEquals(rules,cfg.rulesStamp())
+        assertTrue(cfg.trial)
+    }
     @Test fun testEditorRunsUrgentPathWithoutSendingANotification() {
         val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","test")).setup().get()
         val root=a.findViewById<View>(android.R.id.content)
@@ -91,7 +105,7 @@ class AndroidSmokeTest {
             val copied=clipboard.primaryClip!!.getItemAt(0).text.toString()
             assertTrue(copied.contains(status.label)); assertTrue(copied.contains("זמן הנסיעה לא נבדק"))
             assertFalse(copied.contains("שדרת הדוגמה")); assertFalse(copied.contains("עיר בדיקה"))
-            snapshot(a,shot)
+            snapshot(a,shot,scrollToBottom=true)
         }
         assertEquals(0,a.getSystemService(android.app.NotificationManager::class.java).activeNotifications.size)
     }
@@ -138,7 +152,9 @@ class AndroidSmokeTest {
         val emitted=nm.activeNotifications.filter { it.id==911 }
         assertEquals(1,emitted.size)
         val b=emitted.single().notification.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT).toString()
-        assertTrue(b.contains("מילת חירום")); assertTrue(b.contains("ניסיון"))
+        val sub=emitted.single().notification.extras.getCharSequence(android.app.Notification.EXTRA_SUB_TEXT).toString()
+        assertEquals("מקור ההעברה: מילת חירום",sub)
+        assertTrue(b.startsWith("מקור ההעברה: מילת חירום\n")); assertTrue(b.contains("ניסיון"))
         Log(ctx).use { l ->
             val e=l.rows(0).single()
             assertTrue(e.text.contains("ילד לכוד")); assertTrue(e.decision.startsWith("ניסיון"))
@@ -155,13 +171,14 @@ class AndroidSmokeTest {
         assertTrue(all(view).filterIsInstance<TextView>().any { it.text.toString().contains(marker) })
         snapshot(a,page)
     }
-    private fun snapshot(a:MainActivity,page:String) {
+    private fun snapshot(a:MainActivity,page:String,scrollToBottom: Boolean=false) {
         val view=a.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
         val folder=System.getProperty("yd.screens") ?: return
         val px=a.resources.displayMetrics.density
         val width=(360*px).toInt(); val height=(800*px).toInt()
         view.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
         view.layout(0,0,width,height)
+        if(scrollToBottom) all(view).filterIsInstance<android.widget.ScrollView>().single().scrollTo(0,(180*px).toInt())
         val bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
         view.draw(Canvas(bitmap)); val file=File(folder,"yedidim-$page.png"); file.parentFile?.mkdirs()
         file.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }

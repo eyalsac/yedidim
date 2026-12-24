@@ -93,8 +93,10 @@ internal object Sounds {
         val heading=if (trial) "ניסיון: ${if(d.forward) "היה מועבר" else "היה מסונן"}" else "הועבר"
         val line=listOfNotNull(a.title.takeIf(String::isNotBlank),d.address,a.text.lineSequence().firstOrNull()?.take(150).takeIf { d.address==null }).joinToString("  •  ")
         val duration=d.seconds?.let { "זמן נסיעה משוער · Google Maps: ${formatMinutes(it)} דקות" } ?: "זמן נסיעה: לא נבדק"
+        val source=d.forwardSourceLine(trial)
+        val expanded=listOfNotNull(source,line,duration,"$heading: ${d.reason}").joinToString("\n")
         val n=Notification.Builder(ctx,Config(ctx).eventChannel).setSmallIcon(R.drawable.ic_alert).setContentTitle("התקבל אירוע מידידים")
-            .setContentText("$line • $heading").setStyle(Notification.BigTextStyle().bigText("$line\n$duration\n$heading: ${d.reason}"))
+            .setContentText("$line • $heading").setSubText(source).setStyle(Notification.BigTextStyle().bigText(expanded))
             .setCategory(Notification.CATEGORY_EVENT).setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true).setOnlyAlertOnce(true)
             .setContentIntent(sbn.notification.contentIntent ?: main(ctx,"log"))
         if(!target.isNullOrBlank()) {
@@ -252,9 +254,9 @@ class YedidimListener: NotificationListenerService() {
             val deadline=Deadline({ SystemClock.elapsedRealtime() },15_000-(SystemClock.elapsedRealtime()-started))
             t.expire=deadlines.schedule({ main.post { finish(t,Decision(Why.TIME,AddressParser.parse(a.text).lastOrNull()?.display)) } },
                 (15_000-(SystemClock.elapsedRealtime()-started)).coerceAtLeast(0),TimeUnit.MILLISECONDS)
-            val zones=cfg.zones; val minutes=cfg.minutes
+            val zones=cfg.zones; val minutes=cfg.minutes; val driveTime=cfg.driveTime
             t.task=workers.submit {
-                val outcome=makeFilter(this,cfg).decide(a,words,zones,minutes,deadline)
+                val outcome=makeFilter(this,cfg).decide(a,words,zones,minutes,deadline,driveTime=driveTime)
                 main.post { finish(t,outcome) }
             }
         } catch (_: RejectedExecutionException) { finish(t,Decision(Why.BUSY)) }

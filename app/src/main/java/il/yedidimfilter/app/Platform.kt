@@ -40,13 +40,14 @@ internal class Config(private val context: Context) {
     var enabled: Boolean get() = p.getBoolean("enabled", false); set(v) { p.edit().putBoolean("enabled",v).apply() }
     var trial: Boolean get() = p.getBoolean("trial", true); set(v) { p.edit().putBoolean("trial",v).apply() }
     var pkg: String get() = p.getString("pkg", "") ?: ""; set(v) { p.edit().putString("pkg",v).apply() }
+    var driveTime: Boolean get() = p.getBoolean("drive_time",true); set(v) { p.edit().putBoolean("drive_time",v).apply() }
     var minutes: Int get() = p.getInt("minutes",10).coerceIn(1,120); set(v) { p.edit().putInt("minutes",v.coerceIn(1,120)).apply() }
     var words: List<String>
         get() = p.getString("words", null)?.split('\n')?.filter { it.isNotBlank() } ?: Filter.defaultWords
         set(v) { p.edit().putString("words", v.take(100).joinToString("\n")).apply() }
     var sound: Uri? get() = p.getString("sound", null)?.let(Uri::parse)
         set(v) { p.edit().putString("sound",v?.toString()).putLong("sound_rev",System.currentTimeMillis()).apply() }
-    fun rulesStamp(): List<Any?> = listOf(p.getInt("minutes",10),p.getString("words",null),p.getString("zones",null),p.getString("key_enc",null))
+    fun rulesStamp(): List<Any?> = listOf(driveTime,p.getInt("minutes",10),p.getString("words",null),p.getString("zones",null),p.getString("key_enc",null))
     val eventChannel get() = "events-" + p.getLong("sound_rev",0)
     var zones: List<Zone>
         get() = runCatching {

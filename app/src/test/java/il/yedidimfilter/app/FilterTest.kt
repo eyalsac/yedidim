@@ -8,7 +8,7 @@ class FilterTest {
     private val there=Point(1.78,2.22)
     private val close=Fix(Point(1.779,2.223),12.0,1.0)
     private val square=listOf(Point(1.77,2.21),Point(1.77,2.23),Point(1.79,2.23),Point(1.79,2.21))
-    private class Maps(val point: Point, var seconds: Double? = 420.0): MapProvider {
+    private class Maps(var point: Point, var seconds: Double? = 420.0): MapProvider {
         val calls=mutableListOf<String>()
         var geo: (() -> Unit)?=null
         var route: (() -> Unit)?=null
@@ -72,6 +72,33 @@ class FilterTest {
         val m=Maps(there); val f=Filter(m,{true},{error("no location query in zone")})
         assertEquals(Why.ZONE,f.decide(input,emptyList(),listOf(Zone("בית",square)),10,Deadline({0})).why)
         assertEquals(listOf("geo"),m.calls)
+    }
+    @Test fun driveTimeOffStillChecksZonesAndNeverGetsOriginOrRunsRoutes() {
+        val words=listOf("דחוף")
+        val zones=listOf(Zone("אזור סינתטי",square))
+        val maps=Maps(there)
+        maps.route={error("must not get a route")}
+        val f=Filter(maps,{true},{error("must not get origin")})
+        fun decision(a: Alert=input)=f.decide(a,words,zones,10,Deadline({0}),driveTime=false)
+        assertEquals(Why.ZONE,decision().why)
+        maps.point=Point(1.70,2.10)
+        val outside=decision()
+        assertEquals(Why.DRIVE_OFF,outside.why); assertTrue(outside.forward); assertNull(outside.seconds)
+        maps.exact=false
+        val unknown=decision()
+        assertEquals(Why.PLACE,unknown.why); assertTrue(unknown.forward)
+        assertEquals(Why.WORD,decision(Alert("דחוף",input.text)).why)
+        assertEquals(listOf("geo","geo","geo"),maps.calls)
+    }
+    @Test fun forwardLabelReportsTheRuleThatActuallyCausedForwarding() {
+        assertEquals("זמן נסיעה",Decision(Why.NEAR).forwardSource(false))
+        assertEquals("אזור סינתטי",Decision(Why.ZONE,detail="אזור סינתטי").forwardSource(false))
+        assertEquals("מילת חירום",Decision(Why.WORD,detail="דחוף").forwardSource(false))
+        assertEquals("לא ידוע",Decision(Why.PLACE).forwardSource(false))
+        assertEquals("לא ידוע",Decision(Why.DRIVE_OFF).forwardSource(false))
+        assertEquals("מצב ניסיון",Decision(Why.FAR).forwardSource(true))
+        assertNull(Decision(Why.FAR).forwardSource(false))
+        assertEquals("זמן נסיעה",Decision(Why.NEAR).forwardSource(true))
     }
     @Test fun airSkipOnlyAfterGeocodingAndFreshOrigin() {
         val m=Maps(there); val f=Filter(m,{true},{Fix(Point(2.801,2.988),18.0,5.0)})
