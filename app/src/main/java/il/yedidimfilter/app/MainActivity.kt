@@ -226,11 +226,6 @@ class MainActivity: Activity() {
         val base=card("כללי החלטה")
         val src=text(sourceLabel(),16f,TEAL,true); add(base,src,8); add(base,button("בחר אפליקציית מקור") { chooseSource(src) },7)
         val minutes=field(base,"זמן נסיעה מרבי בדקות",cfg.minutes.toString(),InputType.TYPE_CLASS_NUMBER)
-        minutes.isEnabled=cfg.driveTime
-        toggle(base,"בדיקת זמן נסיעה ב-Google",cfg.driveTime,
-            "כיבוי מדלג על בדיקת מרחק וזמן נסיעה, בלי לשנות את האזורים. אירועים בתוך אזור מזוהים כרגיל, ואירועים בחוץ ממשיכים לעבור.") { _, enabled ->
-            cfg.driveTime=enabled; minutes.isEnabled=enabled
-        }
         val words=field(base,"תמיד להעביר · מילה בכל שורה",cfg.words.joinToString("\n"),multi=true)
         add(base,button("שמור כללים",true) {
             val n=minutes.text.toString().toIntOrNull()
@@ -492,7 +487,7 @@ class MainActivity: Activity() {
         val go=button("בדוק",true) {
             val a=Alert(title.text.toString(),body.text.toString()); if(a.title.isBlank() && a.text.isBlank()) { body.error="יש להזין טקסט או כותרת"; return@button }
             if(a.title.length+a.text.length>24_000) { body.error="הטקסט ארוך מדי"; return@button }
-            val token=generation; val done=AtomicBoolean(false); val stamp=SystemClock.elapsedRealtime(); val trial=cfg.trial; val driveTime=cfg.driveTime
+            val token=generation; val done=AtomicBoolean(false); val stamp=SystemClock.elapsedRealtime(); val trial=cfg.trial
             fun display(d: Decision,geocode: GeocodeDiagnostic?=null) {
                 if(!done.compareAndSet(false,true) || token!=generation || isFinishing) return
                 val decision=if(d.forward) "היה מועבר" else "היה מסונן"
@@ -517,7 +512,7 @@ class MainActivity: Activity() {
                 var geocode: GeocodeDiagnostic?=null
                 val report: (GeocodeDiagnostic)->Unit={ geocode=it }
                 val testFilter=testFilterOverride?.invoke(report) ?: makeFilter(this,cfg,report)
-                val d=testFilter.decide(a,cfg.words,cfg.zones,cfg.minutes,Deadline({SystemClock.elapsedRealtime()},15_000-(SystemClock.elapsedRealtime()-stamp)),driveTime=driveTime)
+                val d=testFilter.decide(a,cfg.words,cfg.zones,cfg.minutes,Deadline({SystemClock.elapsedRealtime()},15_000-(SystemClock.elapsedRealtime()-stamp)))
                 runOnUiThread { display(d,geocode) }
             }
             ui.postDelayed({ if(!done.get()) { task.cancel(true); display(Decision(Why.TIME)) } },15_000)

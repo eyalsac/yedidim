@@ -49,20 +49,6 @@ class AndroidSmokeTest {
         snapshot(activity,"log")
         visit(activity,"test","הטקסט המלא")
     }
-    @Test fun driveTimeSettingDefaultsOnAndCanBeTurnedBackOn() {
-        val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","settings")).setup().get()
-        val root=a.findViewById<View>(android.R.id.content)
-        val toggle=all(root).filterIsInstance<android.widget.Switch>().single { it.text=="בדיקת זמן נסיעה ב-Google" }
-        val cfg=il.yedidimfilter.app.Config(a)
-        assertTrue(cfg.driveTime); assertTrue(toggle.isChecked)
-        val rules=cfg.rulesStamp()
-        toggle.performClick()
-        assertFalse(il.yedidimfilter.app.Config(a).driveTime); assertNotEquals(rules,cfg.rulesStamp())
-        snapshot(a,"settings-drive-time-off")
-        toggle.performClick()
-        assertTrue(il.yedidimfilter.app.Config(a).driveTime); assertEquals(rules,cfg.rulesStamp())
-        assertTrue(cfg.trial)
-    }
     @Test fun testEditorRunsUrgentPathWithoutSendingANotification() {
         val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","test")).setup().get()
         val root=a.findViewById<View>(android.R.id.content)

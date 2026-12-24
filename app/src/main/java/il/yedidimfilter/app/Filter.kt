@@ -17,7 +17,6 @@ internal data class Candidate(val street: String, val number: String, val city: 
 internal data class Alert(val title: String, val text: String)
 internal enum class Why(val label: String, val forward: Boolean = true) {
     WORD("מילת חירום"), ZONE("בתוך אזור שהגדרת"), AIR("רחוק מדי גם בקו אווירי", false),
-    DRIVE_OFF("מחוץ לאזורים; בדיקת זמן נסיעה כבויה"),
     NEAR("זמן הנסיעה בטווח"), FAR("זמן הנסיעה ארוך מדי", false), ADDRESS("הכתובת לא זוהתה בוודאות"),
     PLACE("לא נמצאה התאמה מדויקת ויחידה לכתובת"), LOCATION("אין מיקום מדויק ועדכני"),
     NETWORK("אין חיבור לאינטרנט"), SERVICE("שגיאה בשירות המפות"), QUOTA("מכסת המפות מוצתה"),
@@ -124,7 +123,7 @@ internal object Geometry {
 }
 
 internal class Filter(private val provider: MapProvider, private val online: () -> Boolean, private val origin: (Deadline) -> Fix?) {
-    fun decide(alert: Alert, words: List<String>, zones: List<Zone>, maxMinutes: Int, limit: Deadline, driveTime: Boolean = true): Decision {
+    fun decide(alert: Alert, words: List<String>, zones: List<Zone>, maxMinutes: Int, limit: Deadline): Decision {
         var address: String? = null
         var destination: Point? = null
         try {
@@ -140,7 +139,6 @@ internal class Filter(private val provider: MapProvider, private val online: () 
             address = match.first.display
             destination = match.second
             zones.firstOrNull { Geometry.contains(it.vertices, destination) }?.let { return Decision(Why.ZONE, address, destination, detail=it.name) }
-            if(!driveTime) return Decision(Why.DRIVE_OFF,address,destination)
             val here = origin(limit)?.takeIf { it.usable } ?: return Decision(Why.LOCATION, address, destination)
             limit.remaining()
             if (!online()) return Decision(Why.NETWORK, address, destination)
