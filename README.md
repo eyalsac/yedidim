@@ -11,6 +11,8 @@ Use JDK 17, Android SDK platform 35, build-tools 35.0.0, and the pinned Gradle w
 ./gradlew assembleDebug
 ```
 
+The Android release workflow runs the plain JVM parser, geometry and fail-open tests and Android lint before signing. A separate Android integration tests workflow runs the full Robolectric suite without signing secrets; check both workflow statuses when validating a change.
+
 `testDebugUnitTest` uses a mockable `MapProvider`, a monotonic deadline and synthetic locations/incident text. A debug APK is not an update for the signed release. To build a release, provide `SIGNING_STORE` (path to a PKCS#12 file), `SIGNING_PASSWORD` and optionally `APP_VERSION_CODE`. The key alias is `yedidim-filter`. The Actions workflow consumes `RELEASE_KEYSTORE_B64` and `RELEASE_KEYSTORE_PASSWORD` and verifies the signing certificate before uploading the APK. Use the existing signing key; a new key is not interchangeable. Never commit, attach or log the private key or its password.
 
 ## Boundaries
