@@ -254,9 +254,9 @@ class YedidimListener: NotificationListenerService() {
             val deadline=Deadline({ SystemClock.elapsedRealtime() },15_000-(SystemClock.elapsedRealtime()-started))
             t.expire=deadlines.schedule({ main.post { finish(t,Decision(Why.TIME,AddressParser.parse(a.text).lastOrNull()?.display)) } },
                 (15_000-(SystemClock.elapsedRealtime()-started)).coerceAtLeast(0),TimeUnit.MILLISECONDS)
-            val zones=cfg.zones; val minutes=cfg.minutes
+            val zones=cfg.zones; val minutes=cfg.minutes; val aliases=cfg.venueAliases
             t.task=workers.submit {
-                val outcome=makeFilter(this,cfg).decide(a,words,zones,minutes,deadline)
+                val outcome=makeFilter(this,cfg).decide(a,words,zones,minutes,deadline,venueAliases=aliases)
                 main.post { finish(t,outcome) }
             }
         } catch (_: RejectedExecutionException) { finish(t,Decision(Why.BUSY)) }

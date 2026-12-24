@@ -18,7 +18,8 @@ internal data class Alert(val title: String, val text: String)
 internal enum class Why(val label: String, val forward: Boolean = true) {
     WORD("מילת חירום"), ZONE("בתוך אזור שהגדרת"), AIR("רחוק מדי גם בקו אווירי", false),
     NEAR("זמן הנסיעה בטווח"), FAR("זמן הנסיעה ארוך מדי", false), ADDRESS("הכתובת לא זוהתה בוודאות"),
-    PLACE("לא נמצאה התאמה מדויקת ויחידה לכתובת"), LOCATION("אין מיקום מדויק ועדכני"),
+    PLACE("לא נמצאה התאמה מדויקת ויחידה לכתובת"),
+    VENUE_CONFLICT("שם המקום והכתובת בהתראה אינם תואמים בוודאות"), LOCATION("אין מיקום מדויק ועדכני"),
     NETWORK("אין חיבור לאינטרנט"), SERVICE("שגיאה בשירות המפות"), QUOTA("מכסת המפות מוצתה"),
     KEY("חסר מפתח מפות או שהמפתח נדחה"), TIME("לא התקבלה החלטה תוך 15 שניות"),
     ROUTE("לא התקבל זמן נסיעה אמין"), HEALTH("הרשאה או מצב ההאזנה השתנו"),
@@ -64,24 +65,34 @@ internal object AddressParser {
     private val numberSeparators=Regex("""\s*([/-])\s*""")
     fun canonNumber(s: String): String = clean(s).trim().lowercase(Locale.ROOT).replace('–','-')
         .replace(numberSeparators,"$1")
+    data class AddressSlot(val leading: String,val city: String)
+    fun slots(raw: String): List<AddressSlot> {
+        val text=clean(raw).replace('\r','\n')
+        return country.findAll(text).mapNotNull { end ->
+            val before=text.substring(0,end.range.first).trimEnd()
+            if(!before.endsWith(',')) return@mapNotNull null
+            val cityPos=before.dropLast(1).lastIndexOf(',')
+            if(cityPos<0) return@mapNotNull null
+            val city=before.substring(cityPos+1,before.length-1).trim()
+            if(!validName.matches(city)) return@mapNotNull null
+            val streetChunk=before.substring(0,cityPos).takeLast(512).trim()
+            val leading=separator.split(streetChunk).lastOrNull()?.trim() ?: return@mapNotNull null
+            AddressSlot(leading,city)
+        }.toList()
+    }
+    fun numbered(part: String,city: String): Candidate? {
+        if(!validName.matches(city) || part.any { it=='\r' || it=='\n' }) return null
+        val item=streetNo.matchEntire(intro.replaceFirst(part.trim(),"")) ?: return null
+        val street=item.groupValues[1].trim()
+        if(!validName.matches(street) || street.split(Regex("\\s+")).size>6) return null
+        return Candidate(street,item.groupValues[2],city)
+    }
     fun parse(raw: String): List<Candidate> {
-        val text = clean(raw).replace('\r','\n')
-        val matches = linkedSetOf<Candidate>()
-        for (end in country.findAll(text)) {
-            val before = text.substring(0, end.range.first).trimEnd()
-            if (!before.endsWith(',')) continue
-            val cityPos = before.dropLast(1).lastIndexOf(',')
-            if (cityPos < 0) continue
-            val city = before.substring(cityPos + 1, before.length - 1).trim()
-            if (!validName.matches(city)) continue
-            val streetChunk = before.substring(0, cityPos).takeLast(512).trim()
-            val lastPart = separator.split(streetChunk).lastOrNull()?.trim() ?: continue
-            val addressPart=if(lastPart.count { it==',' }==1 && venueWithAlias.matches(lastPart.substringBefore(',').trim()))
-                lastPart.substringAfter(',').trim() else lastPart
-            val item = streetNo.matchEntire(intro.replaceFirst(addressPart, "")) ?: continue
-            val street = item.groupValues[1].trim()
-            if (!validName.matches(street) || street.split(Regex("\\s+")).size > 6) continue
-            matches += Candidate(street, item.groupValues[2], city)
+        val matches=linkedSetOf<Candidate>()
+        for((leading,city) in slots(raw)) {
+            val addressPart=if(leading.count { it==',' }==1 && venueWithAlias.matches(leading.substringBefore(',').trim()))
+                leading.substringAfter(',').trim() else leading
+            numbered(addressPart,city)?.let(matches::add)
         }
         val found = matches.singleOrNull() ?: return emptyList()
         val unprefixed = found.street.takeIf { it.length > 2 && it.startsWith('ב') && it[1] in 'א'..'ת' }
@@ -127,16 +138,19 @@ internal object Geometry {
 }
 
 internal class Filter(private val provider: MapProvider, private val online: () -> Boolean, private val origin: (Deadline) -> Fix?) {
-    fun decide(alert: Alert, words: List<String>, zones: List<Zone>, maxMinutes: Int, limit: Deadline): Decision {
+    fun decide(alert: Alert, words: List<String>, zones: List<Zone>, maxMinutes: Int, limit: Deadline, venueAliases: List<VenueAlias> = emptyList()): Decision {
         var address: String? = null
         var destination: Point? = null
         try {
             limit.remaining()
             urgent(alert, words)?.let { return Decision(Why.WORD, AddressParser.parse(alert.text).lastOrNull()?.display, detail = it) }
-            val candidates = AddressParser.parse(alert.text)
-            address = candidates.lastOrNull()?.display
-            if (!online()) return Decision(Why.NETWORK, address)
-            if (candidates.isEmpty()) return Decision(Why.ADDRESS)
+            val streetCandidates=AddressParser.parse(alert.text)
+            address=streetCandidates.lastOrNull()?.display
+            if(!online()) return Decision(Why.NETWORK,address)
+            val alias=VenueAlias.resolve(alert.text,venueAliases)
+            if(alias.conflict) return Decision(Why.VENUE_CONFLICT)
+            val candidates=streetCandidates.ifEmpty { listOfNotNull(alias.address) }
+            if(candidates.isEmpty()) return Decision(Why.ADDRESS)
             val match = provider.locate(candidates, limit) ?: return Decision(Why.PLACE, address)
             limit.remaining()
             if (!match.second.valid) return Decision(Why.PLACE, address)

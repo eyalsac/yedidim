@@ -49,6 +49,37 @@ class AndroidSmokeTest {
         snapshot(activity,"log")
         visit(activity,"test","הטקסט המלא")
     }
+    @Test fun venueAliasesAreLocalAndCanBeConfirmedEditedAndRemoved() {
+        val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","settings")).setup().get()
+        val cfg=il.yedidimfilter.app.Config(a)
+        assertTrue(cfg.venueAliases.isEmpty())
+        click(a,"ניהול שמות מקומות")
+        click(a,"הדבק הצעות לבדיקה")
+        fun dialog()=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+        fun inputs(d:android.app.AlertDialog)=all(d.window!!.decorView).filterIsInstance<android.widget.EditText>()
+        fun confirm(d:android.app.AlertDialog) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick())
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+        val paste=dialog()
+        inputs(paste).single().setText("מרכז הדוגמה | עיר בדיקה | שדרת הדוגמה 25")
+        confirm(paste)
+        assertTrue(cfg.venueAliases.isEmpty())
+        val review=dialog(); assertNotSame(paste,review)
+        confirm(review)
+        assertEquals("25",il.yedidimfilter.app.Config(a).venueAliases.single().address.number)
+        snapshot(a,"venue-aliases")
+        click(a,"ערוך")
+        val edit=dialog()
+        inputs(edit)[2].setText("שדרת הבדיקה 79")
+        confirm(edit)
+        assertEquals("79",cfg.venueAliases.single().address.number)
+        click(a,"הסר")
+        assertEquals(1,cfg.venueAliases.size)
+        confirm(dialog())
+        assertTrue(cfg.venueAliases.isEmpty())
+    }
     @Test fun testEditorRunsUrgentPathWithoutSendingANotification() {
         val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","test")).setup().get()
         val root=a.findViewById<View>(android.R.id.content)

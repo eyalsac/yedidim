@@ -46,8 +46,21 @@ internal class Config(private val context: Context) {
         set(v) { p.edit().putString("words", v.take(100).joinToString("\n")).apply() }
     var sound: Uri? get() = p.getString("sound", null)?.let(Uri::parse)
         set(v) { p.edit().putString("sound",v?.toString()).putLong("sound_rev",System.currentTimeMillis()).apply() }
-    fun rulesStamp(): List<Any?> = listOf(p.getInt("minutes",10),p.getString("words",null),p.getString("zones",null),p.getString("key_enc",null))
+    fun rulesStamp(): List<Any?> = listOf(p.getString("venue_aliases",null),p.getInt("minutes",10),p.getString("words",null),p.getString("zones",null),p.getString("key_enc",null))
     val eventChannel get() = "events-" + p.getLong("sound_rev",0)
+    var venueAliases: List<VenueAlias>
+        get()=runCatching {
+            val items=JSONArray(p.getString("venue_aliases","[]"))
+            (0 until items.length().coerceAtMost(VenueAlias.LIMIT)).mapNotNull { i ->
+                val row=items.optJSONObject(i) ?: return@mapNotNull null
+                VenueAlias.create(row.optString("name"),row.optString("city"),row.optString("street"))
+            }
+        }.getOrDefault(emptyList())
+        set(value) {
+            val items=JSONArray()
+            value.take(VenueAlias.LIMIT).forEach { items.put(JSONObject().put("name",it.name).put("city",it.address.city).put("street",it.streetLine)) }
+            p.edit().putString("venue_aliases",items.toString()).apply()
+        }
     var zones: List<Zone>
         get() = runCatching {
             val a = JSONArray(p.getString("zones","[]")); (0 until a.length()).mapNotNull {

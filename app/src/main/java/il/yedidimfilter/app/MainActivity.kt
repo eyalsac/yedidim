@@ -45,6 +45,7 @@ class MainActivity: Activity() {
     private lateinit var content: LinearLayout
     private lateinit var panelScroll: ScrollView
     private var openStreetSection=false
+    private var aliasesOpen=false
     private var page="home"
     private var journalPage=0
     private var zoneEdit: Int?=null
@@ -76,7 +77,7 @@ class MainActivity: Activity() {
         super.onResume(); Sounds.channels(this); Health.check(this,false)
         if(page=="home") render()
     }
-    private fun show(which: String) { if (page!=which) { zoneEdit=null; livePage=false }; page=which; render() }
+    private fun show(which: String) { if(page!=which) { zoneEdit=null; livePage=false }; aliasesOpen=false; page=which; render() }
     private fun background(color: Int, round: Int=18, stroke: Int=Color.TRANSPARENT)=GradientDrawable().apply {
         setColor(color); cornerRadius=dp(round).toFloat(); if(stroke!=Color.TRANSPARENT) setStroke(dp(1),stroke)
     }
@@ -222,6 +223,7 @@ class MainActivity: Activity() {
         }.setNegativeButton("ביטול",null).show()
     }
     private fun settings() {
+        if(aliasesOpen) { venueAliases(); return }
         header("הגדרות", "בחר מקור, זמן נסיעה וצליל. המפתח נשמר רק במכשיר.")
         val base=card("כללי החלטה")
         val src=text(sourceLabel(),16f,TEAL,true); add(base,src,8); add(base,button("בחר אפליקציית מקור") { chooseSource(src) },7)
@@ -234,6 +236,9 @@ class MainActivity: Activity() {
             if(terms.size>100 || terms.any { it.length>60 }) { words.error="עד 100 ביטויים, 60 תווים לכל ביטוי"; return@button }
             cfg.minutes=n; cfg.words=terms; toast("הכללים נשמרו")
         },14)
+        val namedPlaces=card("שמות מקומות")
+        paragraph(namedPlaces,"שמות חלופיים לכתובות שאתם מאשרים. הרשימה נשמרת במכשיר בלבד.")
+        add(namedPlaces,button("ניהול שמות מקומות") { aliasesOpen=true; render() },7)
         val sound=card("צליל")
         paragraph(sound,"הצליל והרטט תלויים גם בעוצמת ההתראות ובהגדרות הערוץ של Android.")
         add(sound,button("בחר צליל") {
@@ -294,6 +299,68 @@ class MainActivity: Activity() {
         add(street,button("עזרה בהגדרת מפות רחובות") { open(Intent(Intent.ACTION_VIEW,Uri.parse("https://developers.google.com/maps/documentation/maps-static/usage-and-billing"))) },7)
         if(openStreetSection) { openStreetSection=false; panelScroll.post { if(page=="settings") panelScroll.scrollTo(0,street.top) } }
 
+    }
+    private fun venueAliases() {
+        header("שמות מקומות", "כאשר אין כתובת מלאה בהתראה, אפשר לנסות כתובת שאישרת למקום באותו יישוב. היא עדיין נבדקת מול Google.")
+        val controls=card()
+        add(controls,button("הוסף מקום",true) { editVenueAlias(null) },4)
+        add(controls,button("הדבק הצעות לבדיקה") { pasteVenueAliases() },6)
+        add(controls,button("חזרה להגדרות") { aliasesOpen=false; render() },3)
+        val items=cfg.venueAliases
+        if(items.isEmpty()) paragraph(controls,"עדיין אין שמות שמורים.",5)
+        items.sortedBy { it.name }.forEach { entry ->
+            val pane=card(entry.name)
+            paragraph(pane,entry.address.display)
+            add(pane,button("ערוך") { editVenueAlias(entry) },7)
+            add(pane,button("הסר") {
+                AlertDialog.Builder(this).setTitle("להסיר את שם המקום?").setMessage(entry.name)
+                    .setNegativeButton("ביטול",null).setPositiveButton("הסר") { _,_ ->
+                        cfg.venueAliases=cfg.venueAliases.filterNot { it.key==entry.key }; render()
+                    }.show()
+            },4)
+        }
+    }
+    private fun editVenueAlias(existing: VenueAlias?) {
+        val form=col().apply { setPadding(dp(20),dp(8),dp(20),dp(8)); layoutDirection=View.LAYOUT_DIRECTION_RTL }
+        val name=field(form,"שם המקום כפי שמופיע בהתראה",existing?.name.orEmpty())
+        val city=field(form,"יישוב",existing?.address?.city.orEmpty())
+        val street=field(form,"רחוב ומספר בית",existing?.streetLine.orEmpty())
+        paragraph(form,"אשר רק כתובת מלאה שבדקת. אם יש למקום כמה סניפים או כניסות, שמור רק שם שמזהה את המקום המדויק.",5)
+        val scroller=ScrollView(this).apply { addView(form) }
+        val dialog=AlertDialog.Builder(this).setTitle(if(existing==null) "הוסף שם מקום" else "ערוך שם מקום")
+            .setView(scroller).setNegativeButton("ביטול",null).setPositiveButton("אשר ושמור",null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val entry=VenueAlias.create(name.text.toString(),city.text.toString(),street.text.toString())
+                if(entry==null) { street.error="יש להזין שם, יישוב ורחוב עם מספר בית"; return@setOnClickListener }
+                val prior=cfg.venueAliases.filterNot { it.key==existing?.key }
+                if(prior.any { it.key==entry.key }) { name.error="כבר יש שם כזה ביישוב הזה"; return@setOnClickListener }
+                if(prior.size>=VenueAlias.LIMIT) { name.error="אפשר לשמור עד ${VenueAlias.LIMIT} שמות"; return@setOnClickListener }
+                cfg.venueAliases=prior+entry; dialog.dismiss(); render()
+            }
+        }; dialog.show()
+    }
+    private fun pasteVenueAliases() {
+        val form=col().apply { setPadding(dp(20),dp(8),dp(20),dp(8)); layoutDirection=View.LAYOUT_DIRECTION_RTL }
+        paragraph(form,"שורה לכל הצעה: שם מקום | יישוב | רחוב ומספר בית. שום הצעה לא תישמר לפני אישור.")
+        val pasted=field(form,"הצעות",multi=true)
+        val dialog=AlertDialog.Builder(this).setTitle("הדבק הצעות").setView(form)
+            .setNegativeButton("ביטול",null).setPositiveButton("הצג לבדיקה",null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val proposals=VenueAlias.parseImport(pasted.text.toString())
+                if(proposals==null) { pasted.error="יש לבדוק את המבנה, את מספרי הבתים ושאין כפילויות"; return@setOnClickListener }
+                val prior=cfg.venueAliases
+                if(prior.size+proposals.size>VenueAlias.LIMIT || proposals.any { item -> prior.any { it.key==item.key } }) {
+                    pasted.error="הרשימה מלאה או שיש שם שכבר שמור. ערוך אותו מהרשימה במקום להחליף אותו."; return@setOnClickListener
+                }
+                val summary=proposals.joinToString("\n\n") { "${it.name}\n${it.address.display}" }
+                AlertDialog.Builder(this).setTitle("לאשר את הכתובות האלו?").setMessage(summary)
+                    .setNegativeButton("חזור לעריכה",null).setPositiveButton("אשר ושמור") { _,_ ->
+                        cfg.venueAliases=prior+proposals; dialog.dismiss(); render()
+                    }.show()
+            }
+        }; dialog.show()
     }
     private fun zones() {
         val z=cfg.zones
@@ -494,6 +561,7 @@ class MainActivity: Activity() {
                 val behavior=if(trial) "\nמצב ניסיון: ההתראה הייתה מועברת בכל מקרה." else ""
                 val diagnostic=when(d.why) {
                     Why.ADDRESS -> "לא נשלחה בקשה לגוגל. בדוק את מבנה הכתובת."
+                    Why.VENUE_CONFLICT -> "לא נשלחה בקשה לגוגל. בדוק את הכתובת ששמרת לשם המקום."
                     Why.PLACE -> geocode?.label?.let { "$it זמן הנסיעה לא נבדק." }
                     Why.ROUTE -> "לא התקבל זמן נסיעה מאומת עם תנועה."
                     else -> null
@@ -512,7 +580,7 @@ class MainActivity: Activity() {
                 var geocode: GeocodeDiagnostic?=null
                 val report: (GeocodeDiagnostic)->Unit={ geocode=it }
                 val testFilter=testFilterOverride?.invoke(report) ?: makeFilter(this,cfg,report)
-                val d=testFilter.decide(a,cfg.words,cfg.zones,cfg.minutes,Deadline({SystemClock.elapsedRealtime()},15_000-(SystemClock.elapsedRealtime()-stamp)))
+                val d=testFilter.decide(a,cfg.words,cfg.zones,cfg.minutes,Deadline({SystemClock.elapsedRealtime()},15_000-(SystemClock.elapsedRealtime()-stamp)),venueAliases=cfg.venueAliases)
                 runOnUiThread { display(d,geocode) }
             }
             ui.postDelayed({ if(!done.get()) { task.cancel(true); display(Decision(Why.TIME)) } },15_000)
@@ -535,6 +603,7 @@ class MainActivity: Activity() {
         }
     }
     @Suppress("DEPRECATION") override fun onBackPressed() {
+        if(page=="settings" && aliasesOpen) { aliasesOpen=false; render(); return }
         if(page=="zones" && zoneEdit!=null) { zoneEdit=null; render() } else if(page!="home") show("home") else super.onBackPressed()
     }
 }

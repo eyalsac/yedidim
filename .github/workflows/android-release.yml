@@ -33,6 +33,7 @@ jobs:
           ./gradlew --no-daemon --console=plain testDebugUnitTest
           --tests il.yedidimfilter.app.FilterTest
           --tests il.yedidimfilter.app.MapProjectionTest
+          --tests il.yedidimfilter.app.VenueAliasTest
       - name: Lint
         timeout-minutes: 5
         run: ./gradlew --no-daemon --console=plain lintRelease
