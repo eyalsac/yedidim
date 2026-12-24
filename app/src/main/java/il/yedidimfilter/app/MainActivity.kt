@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.text.Editable
 import android.text.TextWatcher
@@ -48,7 +50,7 @@ class MainActivity: Activity() {
     private var zoneEdit: Int?=null
     private var generation=0
     private var livePage=false
-    internal var testFilterOverride: (((GeocodeStatus)->Unit)->Filter)?=null
+    internal var testFilterOverride: (((GeocodeDiagnostic)->Unit)->Filter)?=null
     private val screenIds=listOf("home","settings","zones","log","test")
     private val tabs=listOf("ראשי","הגדרות","אזורים","יומן","בדיקה")
     private val appUri get()=Uri.parse("package:$packageName")
@@ -476,11 +478,17 @@ class MainActivity: Activity() {
         val body=field(box,"הטקסט המלא",multi=true)
         paragraph(box,"כתובת לבדיקה: רחוב ומספר, עיר, ישראל. כתוב את הכתובת עם שני פסיקים ובשורה אחת.",7)
         val output=text("",16f,INK)
+        var safeDiagnostic=""
+        val copyDiagnostic=button("העתק אבחון בלבד") {
+            val clipboard=getSystemService(ClipboardManager::class.java)
+            clipboard.setPrimaryClip(ClipData.newPlainText("אבחון מסנן ידידים",safeDiagnostic))
+            toast("הועתק אבחון ללא כתובת או מיקום")
+        }.apply { visibility=View.GONE }
         val go=button("בדוק",true) {
             val a=Alert(title.text.toString(),body.text.toString()); if(a.title.isBlank() && a.text.isBlank()) { body.error="יש להזין טקסט או כותרת"; return@button }
             if(a.title.length+a.text.length>24_000) { body.error="הטקסט ארוך מדי"; return@button }
             val token=generation; val done=AtomicBoolean(false); val stamp=SystemClock.elapsedRealtime(); val trial=cfg.trial
-            fun display(d: Decision,geocode: GeocodeStatus?=null) {
+            fun display(d: Decision,geocode: GeocodeDiagnostic?=null) {
                 if(!done.compareAndSet(false,true) || token!=generation || isFinishing) return
                 val decision=if(d.forward) "היה מועבר" else "היה מסונן"
                 val behavior=if(trial) "\nמצב ניסיון: ההתראה הייתה מועברת בכל מקרה." else ""
@@ -491,21 +499,25 @@ class MainActivity: Activity() {
                     else -> null
                 }
                 output.text=listOfNotNull("$decision: ${d.reason}",diagnostic,d.address,d.seconds?.let { "זמן נסיעה · Google Maps: ${formatMinutes(it)} דקות" }).joinToString("\n")+behavior
+                safeDiagnostic=listOfNotNull(d.why.label,diagnostic,
+                    if(d.why!=Why.PLACE) geocode?.label else null).joinToString("\n")
+                copyDiagnostic.visibility=View.VISIBLE
                 livePage=false
             }
             if(livePage) return@button
+            safeDiagnostic=""; copyDiagnostic.visibility=View.GONE
             livePage=true; output.text="בודק…"
             val ui=android.os.Handler(mainLooper)
             val task=AndroidState.io.submit {
-                var geocode: GeocodeStatus?=null
-                val report: (GeocodeStatus)->Unit={ geocode=it }
+                var geocode: GeocodeDiagnostic?=null
+                val report: (GeocodeDiagnostic)->Unit={ geocode=it }
                 val testFilter=testFilterOverride?.invoke(report) ?: makeFilter(this,cfg,report)
                 val d=testFilter.decide(a,cfg.words,cfg.zones,cfg.minutes,Deadline({SystemClock.elapsedRealtime()},15_000-(SystemClock.elapsedRealtime()-stamp)))
                 runOnUiThread { display(d,geocode) }
             }
             ui.postDelayed({ if(!done.get()) { task.cancel(true); display(Decision(Why.TIME)) } },15_000)
         }
-        add(box,go,13); add(box,output,10)
+        add(box,go,13); add(box,output,10); add(box,copyDiagnostic,8)
     }
     @Suppress("DEPRECATION") override fun onActivityResult(request: Int,result: Int,data: Intent?) {
         super.onActivityResult(request,result,data)

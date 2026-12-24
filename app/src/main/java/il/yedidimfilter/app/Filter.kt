@@ -42,6 +42,9 @@ internal class Deadline(private val clock: () -> Long, span: Long = 15_000) {
 internal object AddressParser {
     private val marks = Regex("[\\p{M}\\p{Cf}]")
     private val validName = Regex("[\\p{L}][\\p{L}0-9 .'׳״\"’–-]{0,64}")
+    // A single named venue with a parenthetical alias can precede the full street address.
+    // No digits or commas in the venue: it must not be another possible numbered address.
+    private val venueWithAlias=Regex("""^[\p{L}][\p{L} .'׳״"’–-]{0,89}\s*\([\p{L}][\p{L} .'׳״"’–-]{0,64}\)$""")
     private val streetNo = Regex("^(.+?)\\s+([0-9]{1,5}[א-תA-Za-z]?(?:[/–-][0-9]{1,5})?)$")
     private val separator = Regex("(?:^|[\\n:;.!?]|\\s[|–—]\\s)\\s*")
     private val intro = Regex("^(?:הכתובת|כתובת(?:\\s+האירוע)?|מיקום(?:\\s+האירוע)?|רחוב|רח[׳']|נמצא ב|אירוע ב)\\s*[:–-]?\\s+", RegexOption.IGNORE_CASE)
@@ -61,7 +64,9 @@ internal object AddressParser {
             if (!validName.matches(city)) continue
             val streetChunk = before.substring(0, cityPos).takeLast(512).trim()
             val lastPart = separator.split(streetChunk).lastOrNull()?.trim() ?: continue
-            val item = streetNo.matchEntire(intro.replaceFirst(lastPart, "")) ?: continue
+            val addressPart=if(lastPart.count { it==',' }==1 && venueWithAlias.matches(lastPart.substringBefore(',').trim()))
+                lastPart.substringAfter(',').trim() else lastPart
+            val item = streetNo.matchEntire(intro.replaceFirst(addressPart, "")) ?: continue
             val street = item.groupValues[1].trim()
             if (!validName.matches(street) || street.split(Regex("\\s+")).size > 6) continue
             matches += Candidate(street, item.groupValues[2], city)

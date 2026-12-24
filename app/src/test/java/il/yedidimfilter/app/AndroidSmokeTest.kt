@@ -70,7 +70,9 @@ class AndroidSmokeTest {
         val root=a.findViewById<View>(android.R.id.content)
         val edits=all(root).filterIsInstance<android.widget.EditText>()
         edits[0].setText("פנצ׳ר (בדיקה)"); edits[1].setText("רחוב שדרת הדוגמה 25, עיר בדיקה, ישראל")
-        val canned=listOf(GeocodeStatus.ZERO to "geocode-no-result",GeocodeStatus.COMPONENT to "geocode-component",GeocodeStatus.MULTIPLE to "geocode-ambiguous")
+        val canned=listOf(GeocodeDiagnostic(GeocodeStatus.ZERO) to "geocode-no-result",
+            GeocodeDiagnostic(GeocodeStatus.COMPONENT,listOf(GeocodeIssue(GeocodeField.CITY,true))) to "geocode-component",
+            GeocodeDiagnostic(GeocodeStatus.MULTIPLE) to "geocode-ambiguous")
         for((status,shot) in canned) {
             a.testFilterOverride={ report -> Filter(object: MapProvider {
                 override fun locate(candidates:List<Candidate>,limit:Deadline):Pair<Candidate,Point>? { report(status); return null }
@@ -84,6 +86,11 @@ class AndroidSmokeTest {
                 if(result.isEmpty()) Thread.sleep(18)
             }
             assertTrue(result.contains("זמן הנסיעה לא נבדק")); assertFalse(result.contains("Google Maps:"))
+            assertEquals(true,all(root).filterIsInstance<Button>().first { it.text=="העתק אבחון בלבד" }.performClick())
+            val clipboard=a.getSystemService(android.content.ClipboardManager::class.java)
+            val copied=clipboard.primaryClip!!.getItemAt(0).text.toString()
+            assertTrue(copied.contains(status.label)); assertTrue(copied.contains("זמן הנסיעה לא נבדק"))
+            assertFalse(copied.contains("שדרת הדוגמה")); assertFalse(copied.contains("עיר בדיקה"))
             snapshot(a,shot)
         }
         assertEquals(0,a.getSystemService(android.app.NotificationManager::class.java).activeNotifications.size)

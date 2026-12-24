@@ -52,6 +52,21 @@ class GeocodeDiagnosticsTest {
         }
         assertEquals(GeocodeCheck(GeocodeStatus.EXACT,p),GoogleMaps.response(ok(fixture(),fixture(),fixture(partial=true)),c))
     }
+    @Test fun diagnosticDistinguishesMissingFromMismatchWithoutCopyingValues() {
+        val result=fixture(city="עיר אחרת",number="25א")
+        result.getJSONArray("address_components").remove(0)
+        val check=GoogleMaps.response(ok(result),c)
+        assertEquals(GeocodeStatus.COMPONENT,check.status)
+        assertNull(check.point)
+        assertEquals(listOf(GeocodeIssue(GeocodeField.STREET,true),GeocodeIssue(GeocodeField.NUMBER,false),
+            GeocodeIssue(GeocodeField.CITY,false)),check.issues)
+        for(value in listOf(c.street,"25א","עיר אחרת","31.0","34.0")) assertFalse(check.diagnostic.label.contains(value))
+        val noComponents=fixture().apply { remove("address_components") }
+        assertEquals(GeocodeField.entries.map { GeocodeIssue(it,true) },GoogleMaps.response(ok(noComponents),c).issues)
+        val oneMismatch=fixture(country="US")
+        assertEquals(listOf(GeocodeIssue(GeocodeField.COUNTRY,false)),GoogleMaps.response(ok(result,oneMismatch),c).issues)
+        assertEquals(GeocodeStatus.PARTIAL,GoogleMaps.response(ok(result.put("partial_match",true)),c).status)
+    }
     @Test fun providerDenialRemainsAKeyFailureAndNeverProvidesEta() {
         for(code in listOf(401,403)) assertEquals(Why.KEY,assertThrows(GeoFailure::class.java) { GoogleMaps.requireOkHttp(code) }.why)
         val d=runFilter { GoogleMaps.response(JSONObject().put("status","REQUEST_DENIED"),it).point?.let { p -> it to p } }

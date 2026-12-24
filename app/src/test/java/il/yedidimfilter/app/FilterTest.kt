@@ -32,6 +32,27 @@ class FilterTest {
             assertTrue(it,AddressParser.parse(it).isEmpty())
         }
     }
+    @Test fun namedVenueAliasDoesNotObscureACompleteStreetAddress() {
+        val destination=Candidate("שדרת הדוגמה","25","עיר בדיקה")
+        val withVenue="במרכז הדוגמה (אולם הבדיקה), שדרת הדוגמה 25, עיר בדיקה, ישראל. פרטים סינתטיים"
+        assertEquals(listOf(destination),AddressParser.parse(withVenue))
+        for(input in listOf(
+            "במרכז הדוגמה, שדרת הדוגמה 25, עיר בדיקה, ישראל",
+            "במרכז הדוגמה (אולם הבדיקה, שדרת הדוגמה 25, עיר בדיקה, ישראל",
+            "שדרת הבדיקה 27 (אולם הבדיקה), שדרת הדוגמה 25, עיר בדיקה, ישראל",
+            "במרכז הדוגמה (אולם הבדיקה), שדרת הדוגמה, עיר בדיקה, ישראל",
+            "במרכז הדוגמה (אולם הבדיקה), חצר הבדיקה, שדרת הדוגמה 25, עיר בדיקה, ישראל",
+            "$withVenue. שדרת הדוגמה 27, עיר בדיקה, ישראל"
+        )) assertTrue(input,AddressParser.parse(input).isEmpty())
+        val maps=Maps(there)
+        val filter=Filter(maps,{true},{close})
+        assertEquals(Why.NEAR,filter.decide(Alert("שינוע",withVenue),emptyList(),emptyList(),10,Deadline({0})).why)
+        assertEquals(listOf("geo","route"),maps.calls)
+        maps.calls.clear()
+        assertEquals(Why.ADDRESS,filter.decide(Alert("שינוע","במרכז הדוגמה (אולם הבדיקה), עיר בדיקה, ישראל"),
+            emptyList(),emptyList(),10,Deadline({0})).why)
+        assertTrue(maps.calls.isEmpty())
+    }
     @Test fun polygonBoundaryConcavityAndInvalidShapes() {
         assertTrue(Geometry.valid(square)); assertTrue(Geometry.contains(square,there)); assertTrue(Geometry.contains(square,square[1]))
         assertTrue(Geometry.contains(square,Point(1.77,2.22))); assertFalse(Geometry.contains(square,Point(1.76,2.22)))
