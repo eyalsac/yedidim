@@ -60,6 +60,10 @@ internal object AddressParser {
     fun clean(s: String): String = marks.replace(Normalizer.normalize(s, Normalizer.Form.NFKC), "")
     fun canon(s: String): String = clean(s).lowercase(Locale.ROOT).replace(Regex("^(?:רחוב|רח[׳']|street)\\s+"), "")
         .replace(Regex("[^\\p{L}\\p{N}]"), "")
+    // A house-number separator carries meaning: 12/345 is not 12345.
+    private val numberSeparators=Regex("""\s*([/-])\s*""")
+    fun canonNumber(s: String): String = clean(s).trim().lowercase(Locale.ROOT).replace('–','-')
+        .replace(numberSeparators,"$1")
     fun parse(raw: String): List<Candidate> {
         val text = clean(raw).replace('\r','\n')
         val matches = linkedSetOf<Candidate>()

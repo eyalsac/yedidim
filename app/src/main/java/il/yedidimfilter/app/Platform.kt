@@ -304,12 +304,19 @@ internal class GoogleMaps(private val ctx: Context,private val config: Config,
             val components=result.optJSONArray("address_components") ?: JSONArray()
             fun issue(field: GeocodeField,types: Set<String>,value: String): GeocodeIssue? {
                 var present=false
-                val expected=AddressParser.canon(value)
+                val canon=if(field==GeocodeField.NUMBER) AddressParser::canonNumber else AddressParser::canon
+                val expected=canon(value)
                 for(i in 0 until components.length()) {
                     val o=components.optJSONObject(i) ?: continue
                     val kinds=o.optJSONArray("types") ?: continue
                     if((0 until kinds.length()).none { j -> kinds.optString(j) in types }) continue
-                    val names=listOf(o.optString("long_name"),o.optString("short_name")).map(AddressParser::canon)
+                    val names=listOf(o.optString("long_name"),o.optString("short_name")).map(canon)
+                    // Prefer the full number if Google supplies it; an abbreviated number cannot override it.
+                    if(field==GeocodeField.NUMBER) {
+                        val full=names.firstOrNull { it.isNotEmpty() } ?: continue
+                        if(expected==full) return null
+                        present=true; continue
+                    }
                     if(expected in names) return null
                     if(names.any { it.isNotEmpty() }) present=true
                 }

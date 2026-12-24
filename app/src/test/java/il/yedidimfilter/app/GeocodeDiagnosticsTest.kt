@@ -67,6 +67,29 @@ class GeocodeDiagnosticsTest {
         assertEquals(listOf(GeocodeIssue(GeocodeField.COUNTRY,false)),GoogleMaps.response(ok(result,oneMismatch),c).issues)
         assertEquals(GeocodeStatus.PARTIAL,GoogleMaps.response(ok(result.put("partial_match",true)),c).status)
     }
+    @Test fun houseNumberSeparatorsAreNotDiscardedAndACompactShortNameCannotOverrideTheFullNumber() {
+        val plain=c.copy(number="12345")
+        for(different in listOf("12/345","12-345","12–345","12 345")) {
+            val result=fixture(number=different)
+            result.getJSONArray("address_components").put(1,component(different,plain.number,"street_number"))
+            val check=GoogleMaps.response(ok(result),plain)
+            assertEquals(listOf(GeocodeIssue(GeocodeField.NUMBER,false)),check.issues)
+            assertNull(check.point)
+            val maps=object: MapProvider {
+                override fun locate(candidates:List<Candidate>,limit:Deadline)=
+                    GoogleMaps.response(ok(result),candidates.single()).point?.let { candidates.single() to it }
+                override fun drivingSeconds(from:Point,to:Point,limit:Deadline):Double?=error("must not calculate a route")
+            }
+            val d=Filter(maps,{true},{error("must not get origin")}).decide(
+                Alert("פנצ׳ר","${plain.street} ${plain.number}, ${plain.city}, ישראל"),emptyList(),emptyList(),10,Deadline({0}))
+            assertEquals(Why.PLACE,d.why); assertTrue(d.forward); assertNull(d.seconds)
+        }
+        assertEquals(p,GoogleMaps.response(ok(fixture(number="12345")),plain).point)
+        assertEquals(p,GoogleMaps.response(ok(fixture(number="12 / 345")),c.copy(number="12/345")).point)
+        assertEquals(p,GoogleMaps.response(ok(fixture(number="12–345")),c.copy(number="12-345")).point)
+        val withShortOnly=fixture().apply { getJSONArray("address_components").put(1,component("",plain.number,"street_number")) }
+        assertEquals(p,GoogleMaps.response(ok(withShortOnly),plain).point)
+    }
     @Test fun providerDenialRemainsAKeyFailureAndNeverProvidesEta() {
         for(code in listOf(401,403)) assertEquals(Why.KEY,assertThrows(GeoFailure::class.java) { GoogleMaps.requireOkHttp(code) }.why)
         val d=runFilter { GoogleMaps.response(JSONObject().put("status","REQUEST_DENIED"),it).point?.let { p -> it to p } }
