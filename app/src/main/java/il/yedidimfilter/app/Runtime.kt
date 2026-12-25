@@ -101,7 +101,10 @@ internal object Sounds {
             .setContentIntent(sbn.notification.contentIntent ?: main(ctx,"log"))
         if(!target.isNullOrBlank()) {
             val waze=Uri.Builder().scheme("https").authority("waze.com").path("ul").apply {
-                appendQueryParameter("q",target); appendQueryParameter("navigate","yes")
+                val crossing=d.destination?.takeIf { d.intersection }
+                if(crossing==null) appendQueryParameter("q",target)
+                else appendQueryParameter("ll","${crossing.lat},${crossing.lon}")
+                appendQueryParameter("navigate","yes")
             }.build()
             val i=Intent(ctx,NavigateActivity::class.java).setData(waze)
             n.addAction(Notification.Action.Builder(null,"ניווט בווייז",PendingIntent.getActivity(ctx,803,i,PendingIntent.FLAG_IMMUTABLE)).build())
@@ -284,7 +287,7 @@ class YedidimListener: NotificationListenerService() {
                 if(current==null) d=Decision(Why.HEALTH,d.address,detail="לא ניתן היה לאמת את ההתראה המקורית")
                 else if(capture(current)!=t.alert) {
                     val latest=capture(current)
-                    d=Decision(Why.HEALTH,AddressParser.parse(latest.text).lastOrNull()?.display,detail="ההתראה השתנתה בזמן הבדיקה")
+                    d=Decision(Why.HEALTH,AddressParser.parse(latest.text).lastOrNull()?.takeIf { it.crossStreet==null }?.display,detail="ההתראה השתנתה בזמן הבדיקה")
                     s=current
                 }
             }

@@ -90,6 +90,32 @@ class GeocodeDiagnosticsTest {
         val withShortOnly=fixture().apply { getJSONArray("address_components").put(1,component("",plain.number,"street_number")) }
         assertEquals(p,GoogleMaps.response(ok(withShortOnly),plain).point)
     }
+    @Test fun intersectionRequiresOneExactPointAndTwoSeparateRouteComponents() {
+        val c=Candidate("בדוגמה","","עיר בדיקה",crossStreet="ניסוי בדיקה")
+        fun cross(kind:String="GEOMETRIC_CENTER",type:String="intersection",first:String="דוגמה",
+                  second:String="ניסוי בדיקה", city:String=c.city, country:String="IL", partial:Boolean=false,
+                  lat:Double=p.lat,placeId:String="fixture")=fixture(kind,partial,city,country=country,lat=lat)
+            .put("types",JSONArray().put(type)).put("place_id",placeId)
+            .put("address_components",JSONArray().put(component(second,second,"route"))
+                .put(component(city,city,"locality")).put(component(first,first,"route")).put(component("ישראל",country,"country")))
+        val uri=Uri.parse(GoogleMaps.geocodeUrl(c,"fixture-key-not-real"))
+        assertEquals("בדוגמה & ניסוי בדיקה, עיר בדיקה",uri.getQueryParameter("address")!!.replace('+',' '))
+        assertEquals("country:IL",uri.getQueryParameter("components"))
+        for(o in listOf(cross(),cross(kind="ROOFTOP"),cross(first="בדוגמה"))) {
+            assertEquals(GeocodeCheck(GeocodeStatus.CROSSING_EXACT,p),GoogleMaps.response(ok(o),c))
+        }
+        assertEquals(p,GoogleMaps.response(ok(cross(),cross()),c).point)
+        for(obj in listOf(cross(type="route"),cross(partial=true),cross(first="דוגמה אחרת"),cross(second="דוגמה"),
+            cross(kind="RANGE_INTERPOLATED"),cross(kind="APPROXIMATE"),cross(city="עיר אחרת"),cross(country="US"),
+            cross(lat=91.0),cross().apply { getJSONArray("address_components").remove(0) },
+            cross().apply { getJSONArray("address_components").put(component("נוסף","נוסף","route")) },
+            cross().apply { getJSONArray("address_components").put(component("25","25","street_number")) },
+            cross().apply { getJSONArray("types").put("route") })) {
+            assertNull(GoogleMaps.response(ok(obj),c).point)
+        }
+        assertEquals(GeocodeStatus.MULTIPLE,GoogleMaps.response(ok(cross(),cross(lat=31.001)),c).status)
+        assertEquals(GeocodeStatus.MULTIPLE,GoogleMaps.response(ok(cross(),cross(placeId="different")),c).status)
+    }
     @Test fun providerDenialRemainsAKeyFailureAndNeverProvidesEta() {
         for(code in listOf(401,403)) assertEquals(Why.KEY,assertThrows(GeoFailure::class.java) { GoogleMaps.requireOkHttp(code) }.why)
         val d=runFilter { GoogleMaps.response(JSONObject().put("status","REQUEST_DENIED"),it).point?.let { p -> it to p } }

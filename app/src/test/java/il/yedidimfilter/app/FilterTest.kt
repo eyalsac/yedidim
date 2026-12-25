@@ -53,6 +53,49 @@ class FilterTest {
             emptyList(),emptyList(),10,Deadline({0})).why)
         assertTrue(maps.calls.isEmpty())
     }
+    @Test fun numberedStreetRetainsInitialsAndSeparatesExplicitPostalCodeAndInlineAlias() {
+        val address=Candidate("א.ב. דוגמה","25","עיר בדיקה")
+        assertEquals(address,AddressParser.parse("א.ב. דוגמה 25, עיר בדיקה, ישראל. מלל").single())
+        assertEquals(address,AddressParser.parse("מלל קודם. א.ב. דוגמה 25, עיר בדיקה, ישראל").single())
+        val embedded=Candidate("ניסוי דוגמה","25","עיר בדיקה")
+        assertEquals(embedded,AddressParser.parse("ניסוי (חלופי) דוגמה 25, עיר בדיקה, ישראל").single())
+        assertEquals(embedded,AddressParser.parse("מתחם בדיקה, ניסוי (חלופי) דוגמה 25, עיר בדיקה, 9876543, ישראל").single())
+        assertEquals(embedded,AddressParser.parse("ניסוי דוגמה 25, עיר בדיקה, 9876543, ישראל").single())
+        for(raw in listOf("ניסוי דוגמה, עיר בדיקה, 9876543, ישראל", "ניסוי (חלופי 9) דוגמה 25, עיר בדיקה, ישראל",
+            "ניסוי (חלופי) (עוד) דוגמה 25, עיר בדיקה, ישראל", "ניסוי (ליד הכניסה) דוגמה 25, עיר בדיקה, ישראל",
+            "ניסוי דוגמה 25, עיר בדיקה, 98765, ישראל",
+            "ניסוי דוגמה 25, עיר בדיקה, 9876543, עיר אחרת, ישראל")) {
+            assertTrue(raw,AddressParser.parse(raw).isEmpty())
+        }
+    }
+    @Test fun namedStreetPairMustBeOneExplicitIntersectionAndUnknownPairHasNoNavigationPoint() {
+        val pair="בדוגמה/ניסוי בדיקה, עיר בדיקה, ישראל. פרטים סינתטיים"
+        assertEquals(Candidate("בדוגמה","","עיר בדיקה",crossStreet="ניסוי בדיקה"),AddressParser.parse(pair).single())
+        assertEquals("12/4",AddressParser.parse("דוגמה 12/4, עיר בדיקה, ישראל").single().number)
+        for(raw in listOf("ניסוי / דוגמה / הדגמה, עיר בדיקה, ישראל", "ניסוי / ניסוי, עיר בדיקה, ישראל",
+            "בדוגמה / דוגמה, עיר בדיקה, ישראל", "ניסוי / 25, עיר בדיקה, ישראל", "ניסוי / דוגמה, עיר בדיקה",
+            "$pair. דוגמה 25, עיר בדיקה, ישראל")) assertTrue(raw,AddressParser.parse(raw).isEmpty())
+        val map=Maps(there); val filter=Filter(map,{true},{error("intersection test must not check origin")})
+        val hit=filter.decide(Alert("",pair),emptyList(),listOf(Zone("אזור בדיקה",square)),10,Deadline({0}))
+        assertTrue(hit.intersection); assertEquals(Why.ZONE,hit.why); assertEquals(there,hit.destination)
+        assertEquals(listOf("geo"),map.calls)
+        map.calls.clear(); map.exact=false
+        val uncertain=filter.decide(Alert("",pair),emptyList(),emptyList(),10,Deadline({0}))
+        assertEquals(Why.PLACE,uncertain.why); assertTrue(uncertain.forward); assertFalse(uncertain.intersection)
+        assertNull(uncertain.address); assertNull(uncertain.destination); assertNull(uncertain.seconds)
+        assertEquals(listOf("geo"),map.calls)
+    }
+    @Test fun exactIntersectionOutsidePolygonsUsesExistingDriveTimeAndTrialLabel() {
+        val pair=Alert("", "צומת דוגמה / ניסוי, עיר בדיקה, ישראל")
+        val maps=Maps(there,661.0)
+        val filter=Filter(maps,{true},{close})
+        val far=filter.decide(pair,emptyList(),emptyList(),10,Deadline({0}))
+        assertTrue(far.intersection); assertEquals(Why.FAR,far.why); assertEquals(661.0,far.seconds)
+        assertEquals("מצב ניסיון",far.forwardSource(true)); assertEquals(listOf("geo","route"),maps.calls)
+        maps.calls.clear()
+        assertEquals(Why.WORD,filter.decide(pair.copy(title="דחוף"),listOf("דחוף"),emptyList(),10,Deadline({0})).why)
+        assertTrue(maps.calls.isEmpty())
+    }
     @Test fun polygonBoundaryConcavityAndInvalidShapes() {
         assertTrue(Geometry.valid(square)); assertTrue(Geometry.contains(square,there)); assertTrue(Geometry.contains(square,square[1]))
         assertTrue(Geometry.contains(square,Point(1.77,2.22))); assertFalse(Geometry.contains(square,Point(1.76,2.22)))
