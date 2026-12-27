@@ -27,7 +27,8 @@ import java.io.StringWriter
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AndroidSmokeTest {
     @Test fun opensInRtlTrialAndNavigatesAllFiveScreens() {
-        val activity=Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        // create/start/resume keeps the same UI without attaching the decor view, whose vsync loop can idle forever.
+        val activity=Robolectric.buildActivity(MainActivity::class.java).create().start().resume().get()
         val root=activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
         assertEquals(View.LAYOUT_DIRECTION_RTL,root.layoutDirection)
         assertTrue(il.yedidimfilter.app.Config(activity).trial)
@@ -103,7 +104,8 @@ class AndroidSmokeTest {
         edits[0].setText("פנצ׳ר (בדיקה)"); edits[1].setText("רחוב שדרת הדוגמה 25, עיר בדיקה, ישראל")
         val canned=listOf(GeocodeDiagnostic(GeocodeStatus.ZERO) to "geocode-no-result",
             GeocodeDiagnostic(GeocodeStatus.COMPONENT,listOf(GeocodeIssue(GeocodeField.CITY,true))) to "geocode-component",
-            GeocodeDiagnostic(GeocodeStatus.MULTIPLE) to "geocode-ambiguous")
+            GeocodeDiagnostic(GeocodeStatus.MULTIPLE) to "geocode-ambiguous",
+            GeocodeDiagnostic(GeocodeStatus.PRECISION) to "geocode-precision")
         for((status,shot) in canned) {
             a.testFilterOverride={ report -> Filter(object: MapProvider {
                 override fun locate(candidates:List<Candidate>,limit:Deadline):Pair<Candidate,Point>? { report(status); return null }
@@ -137,7 +139,7 @@ class AndroidSmokeTest {
         assertNull(GoogleMaps.exact(fixture,source.copy(number="11")))
         assertNull(GoogleMaps.exact(fixture,source.copy(city="יישוב אחר")))
         fixture.put("partial_match",true); assertNull(GoogleMaps.exact(fixture,source))
-        fixture.put("partial_match",false); geom.put("location_type","RANGE_INTERPOLATED"); assertEquals(Point(1.77,2.22),GoogleMaps.exact(fixture,source))
+        fixture.put("partial_match",false); geom.put("location_type","RANGE_INTERPOLATED"); assertNull(GoogleMaps.exact(fixture,source))
         geom.put("location_type","APPROXIMATE"); assertNull(GoogleMaps.exact(fixture,source))
     }
     @Test fun journalKeepsLocalGeocodedPointButExcludesItAndEtaFromExport() {
