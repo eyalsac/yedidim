@@ -37,7 +37,6 @@ class FilterTest {
         val withVenue="במרכז הדוגמה (אולם הבדיקה), שדרת הדוגמה 25, עיר בדיקה, ישראל. פרטים סינתטיים"
         assertEquals(listOf(destination),AddressParser.parse(withVenue))
         for(input in listOf(
-            "במרכז הדוגמה, שדרת הדוגמה 25, עיר בדיקה, ישראל",
             "במרכז הדוגמה (אולם הבדיקה, שדרת הדוגמה 25, עיר בדיקה, ישראל",
             "שדרת הבדיקה 27 (אולם הבדיקה), שדרת הדוגמה 25, עיר בדיקה, ישראל",
             "במרכז הדוגמה (אולם הבדיקה), שדרת הדוגמה, עיר בדיקה, ישראל",
@@ -95,6 +94,33 @@ class FilterTest {
         maps.calls.clear()
         assertEquals(Why.WORD,filter.decide(pair.copy(title="דחוף"),listOf("דחוף"),emptyList(),10,Deadline({0})).why)
         assertTrue(maps.calls.isEmpty())
+    }
+    @Test fun venueNameBeforeACompleteNumberedStreetIsNotTreatedAsAnotherAddress() {
+        val destination=Candidate("שדרת הדוגמה","9","עיר בדיקה")
+        for(raw in listOf(
+            "במכללת הדוגמה קמפוס בדיקה, שדרת הדוגמה 9, עיר בדיקה, ישראל. פרטים סינתטיים",
+            "במכללת הדוגמה קמפוס בדיקה, שדרת הדוגמה 9, עיר בדיקה, 9876543, ישראל")) {
+            assertEquals(raw,listOf(destination),AddressParser.parse(raw))
+        }
+        assertEquals(listOf(Candidate("שדרת הדוגמה","25","עיר בדיקה")),
+            AddressParser.parse("במרכז הדוגמה, שדרת הדוגמה 25, עיר בדיקה, ישראל"))
+        for(raw in listOf(
+            "במרכז הדוגמה, עיר בדיקה, ישראל",
+            "במרכז הדוגמה, חצר הבדיקה, שדרת הדוגמה 25, עיר בדיקה, ישראל",
+            "שדרת הבדיקה 27, שדרת הדוגמה 25, עיר בדיקה, ישראל",
+            "במרכז הדוגמה, שדרת הדוגמה, עיר בדיקה, ישראל",
+            "במרכז הדוגמה, שדרת הדוגמה 25, עיר בדיקה")) assertTrue(raw,AddressParser.parse(raw).isEmpty())
+    }
+    @Test fun placeDecisionReportsOnlyTheGeocodeCategoryNeverTheAddress() {
+        val diag=GeocodeDiagnostic(GeocodeStatus.COMPONENT,listOf(GeocodeIssue(GeocodeField.NUMBER,false)))
+        val d=Filter(Maps(there).also { it.exact=false },{true},{close},{ diag }).decide(input,emptyList(),emptyList(),10,Deadline({0}))
+        assertEquals(Why.PLACE,d.why); assertEquals("פרט לא תואם: מספר בית",d.code)
+        assertEquals(Why.PLACE.label,d.reason)
+        assertFalse(d.code!!.contains("אלמוני")); assertFalse(d.code!!.contains("10"))
+        val silent=Filter(Maps(there).also { it.exact=false },{true},{close}).decide(input,emptyList(),emptyList(),10,Deadline({0}))
+        assertEquals(Why.PLACE,silent.why); assertNull(silent.code)
+        assertEquals("התאמה חלקית",GeocodeDiagnostic(GeocodeStatus.PARTIAL).code)
+        assertEquals("לא נמצאה כתובת",GeocodeDiagnostic(GeocodeStatus.ZERO).code)
     }
     @Test fun polygonBoundaryConcavityAndInvalidShapes() {
         assertTrue(Geometry.valid(square)); assertTrue(Geometry.contains(square,there)); assertTrue(Geometry.contains(square,square[1]))

@@ -39,7 +39,7 @@ internal class Log(ctx: Context): SQLiteOpenHelper(ctx,"private_history",null,1)
         put("k",k); put("tm",System.currentTimeMillis()) },SQLiteDatabase.CONFLICT_REPLACE) }
     fun add(a: Alert,d: Decision,actual: String): Long = writableDatabase.insertOrThrow("events",null,ContentValues().apply {
         put("tm",System.currentTimeMillis()); put("title",a.title); put("text",a.text); put("address",d.address)
-        put("lat",d.destination?.lat); put("lon",d.destination?.lon); put("decision",actual); put("reason",d.reason)
+        put("lat",d.destination?.lat); put("lon",d.destination?.lon); put("decision",actual); put("reason",d.reason+(d.code?.let { " · אבחון: $it" } ?: ""))
     })
     fun mistake(id: Long) { writableDatabase.update("events",ContentValues().apply { put("mistaken",1) },"id=?",arrayOf(id.toString())) }
     private fun cursor(limit: String?)=readableDatabase.query("events",null,"tm>?",arrayOf(since().toString()),null,null,"tm DESC, id DESC",limit)

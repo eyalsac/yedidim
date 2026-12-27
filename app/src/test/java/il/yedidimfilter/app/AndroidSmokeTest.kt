@@ -137,7 +137,8 @@ class AndroidSmokeTest {
         assertNull(GoogleMaps.exact(fixture,source.copy(number="11")))
         assertNull(GoogleMaps.exact(fixture,source.copy(city="יישוב אחר")))
         fixture.put("partial_match",true); assertNull(GoogleMaps.exact(fixture,source))
-        fixture.put("partial_match",false); geom.put("location_type","RANGE_INTERPOLATED"); assertNull(GoogleMaps.exact(fixture,source))
+        fixture.put("partial_match",false); geom.put("location_type","RANGE_INTERPOLATED"); assertEquals(Point(1.77,2.22),GoogleMaps.exact(fixture,source))
+        geom.put("location_type","APPROXIMATE"); assertNull(GoogleMaps.exact(fixture,source))
     }
     @Test fun journalKeepsLocalGeocodedPointButExcludesItAndEtaFromExport() {
         val ctx=RuntimeEnvironment.getApplication()
@@ -146,6 +147,8 @@ class AndroidSmokeTest {
             l.mistake(e)
             val row=l.rows(0).single()
             assertEquals(Point(1.77,2.22),row.p); assertNull(row.seconds); assertTrue(row.mistaken)
+            val coded=l.add(Alert("פנצ'ר","טקסט מקורי נוסף"),Decision(Why.PLACE,code="התאמה חלקית"),"הועבר")
+            assertTrue(l.rows(0).first { it.id==coded }.reason.contains("אבחון: התאמה חלקית"))
             val output=StringWriter(); l.export(output); val text=output.toString()
             assertTrue(text.contains("טקסט מקורי לדוגמה")); assertTrue(text.contains("סומן כטעות"))
             assertFalse(text.contains("1.77"));assertFalse(text.contains("712"))

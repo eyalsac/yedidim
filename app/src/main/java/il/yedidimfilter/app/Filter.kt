@@ -27,7 +27,8 @@ internal enum class Why(val label: String, val forward: Boolean = true) {
     BUSY("עומס זמני במסנן"), ERROR("תקלה במסנן");
 }
 internal data class Decision(val why: Why, val address: String? = null, val destination: Point? = null,
-                             val seconds: Double? = null, val detail: String? = null, val intersection: Boolean = false) {
+                             val seconds: Double? = null, val detail: String? = null, val intersection: Boolean = false,
+                             val code: String? = null) {
     val forward get() = why.forward
     val reason get() = why.label + if (!detail.isNullOrBlank()) ": $detail" else ""
     fun forwardSource(trial: Boolean): String? = when {
@@ -106,11 +107,12 @@ internal object AddressParser {
         return Candidate(street,item.groupValues[2],city)
     }
     private fun numberedSlot(slot: AddressSlot): Candidate? {
-        val (leading,city,postalSuffix)=slot
+        val (leading,city,_)=slot
         val prefix=leading.substringBefore(',').trim(); val after=leading.substringAfter(',',"").trim()
-        val address=if(leading.count { it==',' }==1 && (venueWithAlias.matches(prefix) ||
-                (postalSuffix && plainVenue.matches(prefix) && after.contains('(')))) after else leading
-        return numbered(address,city)
+        // A venue or campus name may precede the street without parentheses; the numbered part must still be complete.
+        val venuePrefixed=leading.count { it==',' }==1 && after.isNotEmpty() && after.count { it==',' }==0 &&
+            (venueWithAlias.matches(prefix) || plainVenue.matches(prefix))
+        return numbered(if(venuePrefixed) after else leading,city)
     }
     private fun crossing(slot: AddressSlot): Candidate? {
         val pair=slot.leading.split('/')
@@ -173,7 +175,8 @@ internal object Geometry {
     }
 }
 
-internal class Filter(private val provider: MapProvider, private val online: () -> Boolean, private val origin: (Deadline) -> Fix?) {
+internal class Filter(private val provider: MapProvider, private val online: () -> Boolean, private val origin: (Deadline) -> Fix?,
+                      private val lastGeocode: () -> GeocodeDiagnostic? = { null }) {
     fun decide(alert: Alert, words: List<String>, zones: List<Zone>, maxMinutes: Int, limit: Deadline, venueAliases: List<VenueAlias> = emptyList()): Decision {
         var address: String? = null
         var destination: Point? = null
@@ -188,9 +191,9 @@ internal class Filter(private val provider: MapProvider, private val online: () 
             if(alias.conflict) return Decision(Why.VENUE_CONFLICT)
             val candidates=streetCandidates.ifEmpty { listOfNotNull(alias.address) }
             if(candidates.isEmpty()) return Decision(Why.ADDRESS)
-            val match = provider.locate(candidates, limit) ?: return Decision(Why.PLACE, address)
+            val match = provider.locate(candidates, limit) ?: return Decision(Why.PLACE, address, code=lastGeocode()?.code)
             limit.remaining()
-            if (!match.second.valid) return Decision(Why.PLACE, address)
+            if (!match.second.valid) return Decision(Why.PLACE, address, code=lastGeocode()?.code)
             address = match.first.display
             destination = match.second
             intersection = match.first.crossStreet!=null

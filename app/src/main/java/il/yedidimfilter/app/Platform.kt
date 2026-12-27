@@ -208,6 +208,7 @@ internal enum class GeocodeStatus(val label: String) {
     COORDINATES("גוגל לא סיפקה נקודת מיקום תקינה להתאמה."),
     MULTIPLE("גוגל החזירה יותר ממיקום מדויק אחד לאותה כתובת."),
     CROSSING_UNCONFIRMED("גוגל לא אימתה צומת מדויק של שני הרחובות ביישוב שצוין."),
+    INTERPOLATED("גוגל מיקמה את הכתובת בהערכה לאורך הרחוב, עם התאמה מלאה לרחוב, למספר וליישוב."),
     EXACT("הכתובת אומתה ברמת כתובת מדויקת."),
     CROSSING_EXACT("גוגל אימתה צומת של שני הרחובות ביישוב שצוין.")
 }
@@ -220,6 +221,21 @@ internal data class GeocodeIssue(val field: GeocodeField,val missing: Boolean) {
 internal data class GeocodeDiagnostic(val status: GeocodeStatus,val issues: List<GeocodeIssue> = emptyList()) {
     val label get() = if(issues.isEmpty()) status.label else
         "גוגל החזירה מיקום ברמת כתובת, אך פרטי האימות לא התאימו: ${issues.joinToString("; ") { it.label }}."
+    /** Short, value-free category so a private journal export can show why an address was not used. */
+    val code: String get() = when(status) {
+        GeocodeStatus.ZERO -> "לא נמצאה כתובת"
+        GeocodeStatus.EMPTY -> "תשובה ריקה"
+        GeocodeStatus.PARTIAL -> "התאמה חלקית"
+        GeocodeStatus.NOT_ROOFTOP -> "מיקום לא מדויק"
+        GeocodeStatus.COMPONENT -> if(issues.isEmpty()) "פרט כתובת לא תואם"
+            else "פרט לא תואם: ${issues.joinToString(", ") { it.field.label }}"
+        GeocodeStatus.COORDINATES -> "מיקום לא תקין"
+        GeocodeStatus.MULTIPLE -> "כמה מיקומים"
+        GeocodeStatus.CROSSING_UNCONFIRMED -> "צומת לא מאומת"
+        GeocodeStatus.INTERPOLATED -> "מיקום מקורב"
+        GeocodeStatus.EXACT -> "מדויק"
+        GeocodeStatus.CROSSING_EXACT -> "צומת מדויק"
+    }
 }
 internal data class GeocodeCheck(val status: GeocodeStatus,val point: Point?=null,val issues: List<GeocodeIssue> = emptyList()) {
     val diagnostic get() = GeocodeDiagnostic(status,issues)
@@ -228,6 +244,9 @@ private val geocodeEvidence=compareBy<GeocodeCheck>({ it.status.ordinal },{ -it.
 internal class GoogleMaps(private val ctx: Context,private val config: Config,
     private val testReport: ((GeocodeDiagnostic)->Unit)?=null) : MapProvider {
     private val signingCert by lazy { AndroidState.cert(ctx) }
+    var last: GeocodeDiagnostic?=null
+        private set
+    private fun report(check: GeocodeCheck) { val d=check.diagnostic; last=d; testReport?.invoke(d) }
     private fun query(url: String, body: JSONObject?, kind: String, limit: Deadline): JSONObject {
         if (!AndroidState.online(ctx)) throw GeoFailure(Why.NETWORK)
         val key=config.key()?.takeIf { it.isNotBlank() } ?: throw GeoFailure(Why.KEY)
@@ -265,11 +284,11 @@ internal class GoogleMaps(private val ctx: Context,private val config: Config,
         var best=GeocodeCheck(GeocodeStatus.ZERO)
         for (candidate in candidates) {
             val check=response(query(geocodeUrl(candidate,key),null,"geocode",limit),candidate)
-            if(check.status==GeocodeStatus.MULTIPLE) { testReport?.invoke(check.diagnostic); return null }
-            if(check.point!=null) { testReport?.invoke(check.diagnostic); return candidate to check.point }
+            if(check.status==GeocodeStatus.MULTIPLE) { report(check); return null }
+            if(check.point!=null) { report(check); return candidate to check.point }
             if(geocodeEvidence.compare(check,best)>0) best=check
         }
-        testReport?.invoke(best.diagnostic)
+        report(best)
         return null
     }
     override fun drivingSeconds(from: Point,to: Point,limit: Deadline): Double? {
@@ -307,11 +326,15 @@ internal class GoogleMaps(private val ctx: Context,private val config: Config,
                 return exact.singleOrNull()?.let { GeocodeCheck(GeocodeStatus.CROSSING_EXACT,it.first) }
                     ?: checked.maxWithOrNull(geocodeEvidence) ?: GeocodeCheck(GeocodeStatus.EMPTY)
             }
-            val precise=checked.mapNotNull { it.point }.distinct()
-            return when(precise.size) {
-                0 -> checked.maxWithOrNull(geocodeEvidence) ?: GeocodeCheck(GeocodeStatus.EMPTY)
-                1 -> GeocodeCheck(GeocodeStatus.EXACT,precise[0])
-                else -> GeocodeCheck(GeocodeStatus.MULTIPLE)
+            // A rooftop result always wins; an interpolated street position is used only when it is the single one.
+            val roof=checked.filter { it.status==GeocodeStatus.EXACT }.mapNotNull { it.point }.distinct()
+            val interpolated=checked.filter { it.status==GeocodeStatus.INTERPOLATED }.mapNotNull { it.point }.distinct()
+            return when {
+                roof.size==1 -> GeocodeCheck(GeocodeStatus.EXACT,roof[0])
+                roof.size>1 -> GeocodeCheck(GeocodeStatus.MULTIPLE)
+                interpolated.size==1 -> GeocodeCheck(GeocodeStatus.INTERPOLATED,interpolated[0])
+                interpolated.size>1 -> GeocodeCheck(GeocodeStatus.MULTIPLE)
+                else -> checked.maxWithOrNull(geocodeEvidence) ?: GeocodeCheck(GeocodeStatus.EMPTY)
             }
         }
         fun trafficDuration(result: JSONObject): Double? {
@@ -358,7 +381,9 @@ internal class GoogleMaps(private val ctx: Context,private val config: Config,
             c.crossStreet?.let { return inspectCrossing(result,c,it) }
             if(result.optBoolean("partial_match")) return GeocodeCheck(GeocodeStatus.PARTIAL)
             val geometry=result.optJSONObject("geometry") ?: return GeocodeCheck(GeocodeStatus.NOT_ROOFTOP)
-            if(geometry.optString("location_type")!="ROOFTOP") return GeocodeCheck(GeocodeStatus.NOT_ROOFTOP)
+            val kind=geometry.optString("location_type")
+            // An interpolated point still sits on the named street at the matched number; anything looser is rejected.
+            if(kind!="ROOFTOP" && kind!="RANGE_INTERPOLATED") return GeocodeCheck(GeocodeStatus.NOT_ROOFTOP)
             val components=result.optJSONArray("address_components") ?: JSONArray()
             fun issue(field: GeocodeField,types: Set<String>,value: String): GeocodeIssue? {
                 var present=false
@@ -388,9 +413,12 @@ internal class GoogleMaps(private val ctx: Context,private val config: Config,
             )
             if(issues.isNotEmpty()) return GeocodeCheck(GeocodeStatus.COMPONENT,issues=issues)
             val pt=point(geometry) ?: return GeocodeCheck(GeocodeStatus.COORDINATES)
-            return GeocodeCheck(GeocodeStatus.EXACT,pt)
+            return GeocodeCheck(if(kind=="ROOFTOP") GeocodeStatus.EXACT else GeocodeStatus.INTERPOLATED,pt)
         }
     }
 }
 
-internal fun makeFilter(ctx: Context, config: Config,testReport: ((GeocodeDiagnostic)->Unit)?=null)=Filter(GoogleMaps(ctx,config,testReport), { AndroidState.online(ctx) }, { AndroidState.origin(ctx,it) })
+internal fun makeFilter(ctx: Context, config: Config,testReport: ((GeocodeDiagnostic)->Unit)?=null): Filter {
+    val maps=GoogleMaps(ctx,config,testReport)
+    return Filter(maps, { AndroidState.online(ctx) }, { AndroidState.origin(ctx,it) }, { maps.last })
+}

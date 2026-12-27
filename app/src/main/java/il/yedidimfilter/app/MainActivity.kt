@@ -562,7 +562,7 @@ class MainActivity: Activity() {
                 val diagnostic=when(d.why) {
                     Why.ADDRESS -> "לא נשלחה בקשה לגוגל. בדוק את מבנה הכתובת."
                     Why.VENUE_CONFLICT -> "לא נשלחה בקשה לגוגל. בדוק את הכתובת ששמרת לשם המקום."
-                    Why.PLACE -> geocode?.label?.let { "$it זמן הנסיעה לא נבדק." }
+                    Why.PLACE -> geocode?.let { "${it.label} אבחון: ${it.code}. זמן הנסיעה לא נבדק." }
                     Why.ROUTE -> "לא התקבל זמן נסיעה מאומת עם תנועה."
                     else -> null
                 }
