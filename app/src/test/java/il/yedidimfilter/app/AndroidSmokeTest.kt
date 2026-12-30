@@ -42,7 +42,7 @@ class AndroidSmokeTest {
         visit(activity,"log","ייצא עותק JSON")
         var ready=false
         repeat(25) {
-            pump()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
             ready=ready || all(activity.findViewById(android.R.id.content)).filterIsInstance<TextView>().any { it.text.contains("דוגמה סינתטית") }
             if(!ready) Thread.sleep(25)
         }
@@ -112,7 +112,7 @@ class AndroidSmokeTest {
         all(root).filterIsInstance<Button>().first { it.text=="בדוק" }.performClick()
         var seen=false
         repeat(25) {
-            pump()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
             seen=seen || all(root).filterIsInstance<TextView>().any { it.text.contains("מילת חירום") }
             if(!seen) Thread.sleep(25)
         }
