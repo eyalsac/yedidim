@@ -42,9 +42,8 @@ class AndroidSmokeTest {
         visit(activity,"log","ייצא עותק JSON")
         var ready=false
         repeat(25) {
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
             ready=ready || all(activity.findViewById(android.R.id.content)).filterIsInstance<TextView>().any { it.text.contains("דוגמה סינתטית") }
-            if(!ready) Thread.sleep(25)
+            if(!ready) { pumpDue(); Thread.sleep(25) }
         }
         assertTrue(ready)
         snapshot(activity,"log")
@@ -112,9 +111,8 @@ class AndroidSmokeTest {
         all(root).filterIsInstance<Button>().first { it.text=="בדוק" }.performClick()
         var seen=false
         repeat(25) {
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
             seen=seen || all(root).filterIsInstance<TextView>().any { it.text.contains("מילת חירום") }
-            if(!seen) Thread.sleep(25)
+            if(!seen) { pumpDue(); Thread.sleep(25) }
         }
         assertTrue(seen)
         val manager=a.getSystemService(android.app.NotificationManager::class.java)
@@ -137,9 +135,8 @@ class AndroidSmokeTest {
             assertEquals(true,all(root).filterIsInstance<Button>().first { it.text=="בדוק" }.performClick())
             var result=""
             repeat(35) {
-                Shadows.shadowOf(Looper.getMainLooper()).idle()
                 result=all(root).filterIsInstance<TextView>().firstOrNull { it.text.contains(status.label) }?.text?.toString().orEmpty()
-                if(result.isEmpty()) Thread.sleep(18)
+                if(result.isEmpty()) { pumpDue(); Thread.sleep(18) }
             }
             assertTrue(result.contains("זמן הנסיעה לא נבדק")); assertFalse(result.contains("Google Maps:"))
             assertEquals(true,all(root).filterIsInstance<Button>().first { it.text=="העתק אבחון בלבד" }.performClick())
@@ -215,6 +212,11 @@ class AndroidSmokeTest {
             if(looper.nextScheduledTaskTime.isZero) return
             looper.runOneTask()
         }
+    }
+    // Only the tasks that are due now: idleFor(1ms) cannot reach a delayed timeout, and unlike idle() it cannot park.
+    private fun pumpDue(rounds: Int=5) {
+        val looper=Shadows.shadowOf(Looper.getMainLooper())
+        repeat(rounds) { looper.idleFor(java.time.Duration.ofMillis(1)) }
     }
     private fun visit(a: MainActivity,page: String, marker: String) {
         val tab=mapOf("home" to "ראשי","settings" to "הגדרות","zones" to "אזורים","log" to "יומן","test" to "בדיקה").getValue(page)
