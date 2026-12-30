@@ -123,6 +123,17 @@ class AndroidSmokeTest {
         assertTrue(all(b.findViewById(android.R.id.content)).filterIsInstance<TextView>().any { it.text.contains("דוח תקלה אחרונה") })
         Guard.clear(b); assertTrue(Guard.last(b).isEmpty())
     }
+    @Test fun everyStoredSettingCanBeReadBackByTheRulesStamp() {
+        val a=Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val cfg=il.yedidimfilter.app.Config(a)
+        cfg.enabled=true; cfg.trial=false; cfg.minutes=7; cfg.words=listOf("א","ב")
+        cfg.quietEnabled=true; cfg.quietStart=60; cfg.quietEnd=120
+        cfg.mainRoads=listOf("ציר א׳"); cfg.pkg="com.example.other"
+        val stamp=cfg.rulesStamp()
+        assertEquals(9,stamp.size)
+        assertTrue(stamp.contains(true))
+        assertTrue(stamp.contains(7))
+    }
     @Test fun testEditorRunsUrgentPathWithoutSendingANotification() {
         val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","test")).setup().get()
         val root=a.findViewById<View>(android.R.id.content)

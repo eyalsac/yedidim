@@ -56,7 +56,11 @@ internal class Config(private val context: Context) {
         set(v) { p.edit().putString("main_roads", v.take(60).joinToString("\n")).apply() }
     var sound: Uri? get() = p.getString("sound", null)?.let(Uri::parse)
         set(v) { p.edit().putString("sound",v?.toString()).putLong("sound_rev",System.currentTimeMillis()).apply() }
-    fun rulesStamp(): List<Any?> = listOf(p.getString("venue_aliases",null),p.getInt("minutes",10),p.getString("words",null),p.getString("zones",null),p.getString("key_enc",null),p.getString("main_roads",null),p.getString("quiet_on",null),p.getInt("quiet_start",-1),p.getInt("quiet_end",-1))
+    /** Every stored rule, so a change mid-decision can be detected. Each key must be read with the type it was written with. */
+    fun rulesStamp(): List<Any?> = runCatching {
+        listOf(p.getString("venue_aliases",null),p.getInt("minutes",10),p.getString("words",null),p.getString("zones",null),
+            p.getString("key_enc",null),p.getString("main_roads",null),p.getBoolean("quiet_on",false),p.getInt("quiet_start",-1),p.getInt("quiet_end",-1))
+    }.getOrElse { emptyList() }
     val eventChannel get() = "events-" + p.getLong("sound_rev",0)
     var venueAliases: List<VenueAlias>
         get()=runCatching {
