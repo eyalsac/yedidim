@@ -120,6 +120,27 @@ class MainActivity: Activity() {
     }
     private fun header(title: String, subtitle: String) { add(content,text(title,30f,INK,true),4); paragraph(content,subtitle,5) }
     private fun render() {
+        try { renderPage() } catch(t: Throwable) { Guard.record(this,t); fallback(t) }
+    }
+    /** If drawing a screen fails, the app still opens and hands us the stack trace. */
+    private fun fallback(t: Throwable) {
+        runCatching {
+            val box=col().apply { setPadding(dp(16),dp(24),dp(16),dp(16)) }
+            add(box,text("המסנן נתקל בתקלה",20f,RED,true))
+            add(box,text("ההתראות ממשיכות לעבור. אפשר להעתיק את דוח התקלה ולשלוח אותו.",15f,SECONDARY),8)
+            add(box,text(android.util.Log.getStackTraceString(t).take(1500),12f,SECONDARY),8)
+            add(box,button("העתק דוח תקלה") { copyText(android.util.Log.getStackTraceString(t)) },10)
+            add(box,button("נסה שוב",true) { render() },8)
+            setContentView(box)
+        }
+    }
+    private fun copyText(s: String) {
+        runCatching {
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("מסנן ידידים",s))
+            toast("הועתק")
+        }
+    }
+    private fun renderPage() {
         generation++
         root=col().apply { setBackgroundColor(SAND); isFocusableInTouchMode=true }
         if(Build.VERSION.SDK_INT>=30) root.setOnApplyWindowInsetsListener { v, inset ->
@@ -175,6 +196,14 @@ class MainActivity: Activity() {
     private fun home() {
         val awake=AndroidState.listening(this) && YedidimListener.connected
         header("מסנן ידידים", if(!cfg.enabled) "מושהה · התראות המקור אינן משתנות" else if(cfg.trial) "מצב ניסיון · שום התראה לא נמחקת" else "סינון פעיל · רק כשיש ודאות")
+        val crash=Guard.last(this)
+        if(crash.isNotBlank()) {
+            val report=card("דוח תקלה אחרונה")
+            paragraph(report,"המסנן נתקל בתקלה. ההתראות ממשיכות לעבור. אפשר להעתיק את הדוח ולשלוח אותו.",6)
+            paragraph(report,crash.take(600),3)
+            add(report,button("העתק דוח תקלה") { copyText(crash) },7)
+            add(report,button("מחק דוח") { Guard.clear(this); render() },5)
+        }
         val watch=card("אבחון קריאה")
         paragraph(watch,"כמה התראות המסנן קיבל מהמכשיר, ומי שלח אותן. זה מה שמפריד בין האזנה שלא עובדת לבין התראה שמגיעה מיישום אחר.",6)
         val connectedAt=Watch.connectedAt(this)

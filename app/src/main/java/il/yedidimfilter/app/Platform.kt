@@ -138,6 +138,21 @@ internal class Config(private val context: Context) {
     companion object { private val vaultLock=Any(); private val quotaLock=Any() }
 }
 
+/** Keeps the last few unexpected failures on the device so a crash can be reported without a cable. */
+internal object Guard {
+    private fun file(ctx: Context)=java.io.File(ctx.filesDir,"crash.txt")
+    fun record(ctx: Context,t: Throwable) {
+        runCatching {
+            val stamp=java.text.SimpleDateFormat("dd/MM HH:mm:ss",java.util.Locale.ROOT).format(java.util.Date())
+            val entry=stamp+"\n"+android.util.Log.getStackTraceString(t).take(4000)+"\n---\n"
+            val old=runCatching { file(ctx).takeIf { it.exists() }?.readText().orEmpty() }.getOrDefault("")
+            file(ctx).writeText((entry+old).take(12_000))
+        }
+    }
+    fun last(ctx: Context): String = runCatching { file(ctx).takeIf { it.exists() }?.readText().orEmpty() }.getOrDefault("")
+    fun clear(ctx: Context) { runCatching { file(ctx).delete() } }
+}
+
 /** A tiny local record of what the notification listener actually saw, so silence can be explained. */
 internal object Watch {
     private fun p(ctx: Context)=ctx.getSharedPreferences("watch",Context.MODE_PRIVATE)

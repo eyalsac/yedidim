@@ -114,6 +114,15 @@ class AndroidSmokeTest {
         assertTrue(all(a.findViewById(android.R.id.content)).filterIsInstance<TextView>().any { it.text.contains("אבחון קריאה") })
         Watch.clear(a); assertEquals(0,Watch.total(a))
     }
+    @Test fun aRecordedCrashIsShownOnTheHomeScreenInsteadOfClosingTheApp() {
+        val a=Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        Guard.clear(a)
+        Guard.record(a,IllegalStateException("תקלת בדיקה"))
+        assertTrue(Guard.last(a).contains("תקלת בדיקה"))
+        val b=Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        assertTrue(all(b.findViewById(android.R.id.content)).filterIsInstance<TextView>().any { it.text.contains("דוח תקלה אחרונה") })
+        Guard.clear(b); assertTrue(Guard.last(b).isEmpty())
+    }
     @Test fun testEditorRunsUrgentPathWithoutSendingANotification() {
         val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","test")).setup().get()
         val root=a.findViewById<View>(android.R.id.content)

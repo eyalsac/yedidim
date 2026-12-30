@@ -193,7 +193,9 @@ class YedidimListener: NotificationListenerService() {
         var lock: PowerManager.WakeLock?=null
     }
     override fun onListenerConnected() {
-        connected=true; Watch.connected(this); main.removeCallbacks(disconnection); Health.schedule(this); Health.check(this)
+        connected=true
+        try { Watch.connected(this); main.removeCallbacks(disconnection); Health.schedule(this); Health.check(this) }
+        catch(t: Throwable) { Guard.record(this,t) }
         // Recover fresh notifications only, never a backlog of old calls after an outage.
         runCatching { activeNotifications }.getOrNull()?.filter { System.currentTimeMillis()-it.postTime in 0..120_000 }?.forEach(::onNotificationPosted)
     }
@@ -229,6 +231,17 @@ class YedidimListener: NotificationListenerService() {
         return Alert(title,text)
     }
     override fun onNotificationPosted(s: StatusBarNotification) {
+        try { posted(s) } catch(t: Throwable) { Guard.record(this,t); forwardUnreadable(s) }
+    }
+    /** An unexpected failure must never lose the alert: it is forwarded instead. */
+    private fun forwardUnreadable(s: StatusBarNotification) {
+        runCatching {
+            val a=capture(s)
+            val t=Ticket(s,s,a,cfg.trial,SystemClock.elapsedRealtime(),cfg.rulesStamp())
+            active[s.key]=t; finish(t,Decision(Why.ERROR))
+        }
+    }
+    private fun posted(s: StatusBarNotification) {
         runCatching { Watch.note(this,s.packageName,cfg.pkg) }
         if(!cfg.enabled || cfg.pkg.isEmpty() || s.packageName!=cfg.pkg || s.packageName==packageName) return
         // Android group summaries are envelopes, not the individual event. Forward if this is the only event-like notification.
@@ -267,6 +280,9 @@ class YedidimListener: NotificationListenerService() {
           catch (_: Exception) { finish(t,Decision(Why.ERROR)) }
     }
     private fun finish(t: Ticket,outcome: Decision) {
+        try { finishGuarded(t,outcome) } catch(e: Throwable) { Guard.record(this,e) }
+    }
+    private fun finishGuarded(t: Ticket,outcome: Decision) {
         if(!t.done.compareAndSet(false,true)) return
         var s=t.last
         active.remove(s.key); t.expire?.cancel(false); t.task?.cancel(true)
