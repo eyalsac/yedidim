@@ -240,9 +240,16 @@ internal class Filter(private val provider: MapProvider, private val online: () 
                 val inZone=zones.any { z -> Geometry.contains(z.vertices,box.centre) ||
                     z.vertices.any { v -> v.lat in box.south..box.north && v.lon in box.west..box.east } }
                 if(inZone) return Decision(Why.STREET_NEAR, address)
-                val nearest=area.second.nearestTo(here.point)
+                val nearest=box.nearestTo(here.point)
+                // Clearly out of reach even at 120 km/h: no drive-time call is needed.
                 val lower=Geometry.distance(here.point, nearest) - here.accuracyM*2 - here.ageSec*(120_000.0/3600) - 100.0
-                return Decision(if(lower > maxMinutes*2_000.0) Why.STREET_FAR else Why.STREET_NEAR, address)
+                if(lower > maxMinutes*2_000.0) return Decision(Why.STREET_FAR, address)
+                // Otherwise the same live drive time decides, measured to the closest part of the street,
+                // with a minute of slack so an unclear answer keeps the alert.
+                val seconds=provider.drivingSeconds(here.point, nearest, limit)
+                limit.remaining()
+                if(seconds==null || !seconds.isFinite() || seconds < 0) return Decision(Why.ROUTE, address)
+                return Decision(if(seconds <= maxMinutes*60.0 + 60.0) Why.STREET_NEAR else Why.STREET_FAR, address, seconds=seconds)
             }
             val match = provider.locate(candidates, limit) ?: return Decision(Why.PLACE, address, code=lastGeocode()?.code)
             limit.remaining()

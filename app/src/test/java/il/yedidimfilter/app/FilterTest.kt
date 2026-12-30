@@ -152,30 +152,38 @@ class FilterTest {
         assertEquals("התאמה חלקית",GeocodeDiagnostic(GeocodeStatus.PARTIAL).code)
         assertEquals("לא נמצאה כתובת",GeocodeDiagnostic(GeocodeStatus.ZERO).code)
     }
-    @Test fun aStreetWithoutHouseNumberIsFilteredOnlyWhenTheWholeStreetIsFar() {
+    @Test fun aStreetWithoutHouseNumberIsFilteredByDriveTimeToItsClosestPart() {
         val text="בשדרת הדוגמה, עיר בדיקה, ישראל"
         val parsed=AddressParser.parse(text)
         assertTrue(parsed.isNotEmpty()); assertTrue(parsed.all { it.streetOnly && it.number.isEmpty() })
         assertEquals("שדרת הדוגמה",parsed.first().street)
         assertTrue(AddressParser.parse("בשדרת הדוגמה 8, עיר בדיקה, ישראל").none { it.streetOnly })
-        fun maps(area: StreetArea?)=object: MapProvider {
-            override fun locate(candidates:List<Candidate>,limit:Deadline):Pair<Candidate,Point>?=error("must not look for a house number")
-            override fun drivingSeconds(from:Point,to:Point,limit:Deadline):Double?=error("must not calculate a route")
-            override fun streetArea(candidates:List<Candidate>,limit:Deadline)=area?.let { candidates.first() to it }
-        }
         val nearArea=StreetArea(there,1.80,1.76,2.24,2.20)
-        val near=Filter(maps(nearArea),{true},{close}).decide(Alert("פנצ'ר",text),emptyList(),emptyList(),10,Deadline({0}))
-        assertEquals(Why.STREET_NEAR,near.why); assertTrue(near.forward); assertEquals("רחוב בטווח",near.forwardSource(false)); assertNull(near.destination)
         val farArea=StreetArea(Point(3.0,3.0),3.01,2.99,3.01,2.99)
-        val far=Filter(maps(farArea),{true},{close}).decide(Alert("פנצ'ר",text),emptyList(),emptyList(),10,Deadline({0}))
+        fun maps(area: StreetArea?,vararg routes: Double?)=object: MapProvider {
+            val calls=mutableListOf<String>()
+            override fun locate(candidates:List<Candidate>,limit:Deadline):Pair<Candidate,Point>?=error("must not look for a house number")
+            override fun drivingSeconds(from:Point,to:Point,limit:Deadline):Double? { calls+="route"; return routes.firstOrNull() }
+            override fun streetArea(candidates:List<Candidate>,limit:Deadline)=area?.let { calls+="street"; candidates.first() to it }
+        }
+        fun decide(m: MapProvider,zones: List<Zone> = emptyList())=Filter(m,{true},{close}).decide(Alert("פנצ'ר",text),emptyList(),zones,10,Deadline({0}))
+        val near=decide(maps(nearArea,420.0))
+        assertEquals(Why.STREET_NEAR,near.why); assertTrue(near.forward); assertEquals(420.0,near.seconds)
+        assertEquals("רחוב בטווח",near.forwardSource(false)); assertNull(near.destination)
+        val far=decide(maps(nearArea,661.0))
         assertEquals(Why.STREET_FAR,far.why); assertFalse(far.forward); assertEquals("מצב ניסיון",far.forwardSource(true))
-        assertEquals(Why.PLACE,Filter(maps(null),{true},{close}).decide(Alert("פנצ'ר",text),emptyList(),emptyList(),10,Deadline({0})).why)
-        assertEquals(Why.LOCATION,Filter(maps(nearArea),{true},{null}).decide(Alert("פנצ'ר",text),emptyList(),emptyList(),10,Deadline({0})).why)
-        assertEquals(Why.WORD,Filter(maps(farArea),{true},{close}).decide(Alert("ילד לכוד",text),listOf("ילד"),emptyList(),10,Deadline({0})).why)
-        // A street that reaches a drawn area is never filtered on distance.
+        assertEquals(Why.STREET_NEAR,decide(maps(nearArea,660.0)).why)
+        // No drive time, no street bounds, no fresh location and an urgent word never depend on the street.
+        assertEquals(Why.ROUTE,decide(maps(nearArea)).why)
+        assertEquals(Why.PLACE,decide(maps(null)).why)
+        assertEquals(Why.LOCATION,Filter(maps(nearArea,420.0),{true},{null}).decide(Alert("פנצ'ר",text),emptyList(),emptyList(),10,Deadline({0})).why)
+        assertEquals(Why.WORD,Filter(maps(nearArea,900.0),{true},{close}).decide(Alert("ילד לכוד",text),listOf("ילד"),emptyList(),10,Deadline({0})).why)
+        // A street that reaches a drawn area, or that is out of reach even at 120 km/h, needs no drive-time call.
         val farZone=Zone("אזור רחוק",listOf(Point(2.99,2.99),Point(2.99,3.01),Point(3.01,3.01),Point(3.01,2.99)))
-        val inZone=Filter(maps(farArea),{true},{close}).decide(Alert("פנצ'ר",text),emptyList(),listOf(farZone),10,Deadline({0}))
-        assertEquals(Why.STREET_NEAR,inZone.why); assertTrue(inZone.forward)
+        val zoneMaps=maps(farArea,900.0)
+        assertEquals(Why.STREET_NEAR,decide(zoneMaps,listOf(farZone)).why); assertEquals(listOf("street"),zoneMaps.calls)
+        val airMaps=maps(farArea,900.0)
+        assertEquals(Why.STREET_FAR,decide(airMaps).why); assertEquals(listOf("street"),airMaps.calls)
     }
     @Test fun polygonBoundaryConcavityAndInvalidShapes() {
         assertTrue(Geometry.valid(square)); assertTrue(Geometry.contains(square,there)); assertTrue(Geometry.contains(square,square[1]))
