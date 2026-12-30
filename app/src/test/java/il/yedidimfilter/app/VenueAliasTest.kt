@@ -31,11 +31,12 @@ class VenueAliasTest {
         provider.requests.clear()
         provider.exact=false
         val rejected=run()
-        assertEquals(Why.PLACE,rejected.why); assertTrue(rejected.forward); assertNull(rejected.address)
+        assertEquals(Why.PLACE,rejected.why); assertTrue(rejected.forward)
+        assertEquals("במרכז הדוגמה, עיר בדיקה, ישראל",rejected.address)
         assertEquals(listOf(listOf(confirmed.address)),provider.requests)
         provider.requests.clear()
         assertEquals(Why.WORD,run(title="דחוף").why)
-        assertEquals(Why.ADDRESS,run(entries=emptyList()).why)
+        assertEquals(Why.PLACE,run(entries=emptyList()).why)
         assertTrue(provider.requests.isEmpty())
     }
     @Test fun aliasMatchingIsBoundedToOneExplicitVenueAndCity() {

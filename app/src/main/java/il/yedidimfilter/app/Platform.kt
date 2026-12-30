@@ -237,7 +237,8 @@ internal data class GeocodeDiagnostic(val status: GeocodeStatus,val issues: List
         GeocodeStatus.CROSSING_EXACT -> "צומת מדויק"
     }
 }
-internal data class GeocodeCheck(val status: GeocodeStatus,val point: Point?=null,val issues: List<GeocodeIssue> = emptyList()) {
+internal data class GeocodeCheck(val status: GeocodeStatus,val point: Point?=null,val issues: List<GeocodeIssue> = emptyList(),
+                                 val area: StreetArea?=null) {
     val diagnostic get() = GeocodeDiagnostic(status,issues)
 }
 private val geocodeEvidence=compareBy<GeocodeCheck>({ it.status.ordinal },{ -it.issues.size })
@@ -291,6 +292,18 @@ internal class GoogleMaps(private val ctx: Context,private val config: Config,
         report(best)
         return null
     }
+    override fun streetArea(candidates: List<Candidate>,limit: Deadline): Pair<Candidate,StreetArea>? {
+        val key=config.key()?.takeIf { it.isNotBlank() } ?: throw GeoFailure(Why.KEY)
+        var best=GeocodeCheck(GeocodeStatus.ZERO)
+        for(candidate in candidates) {
+            val check=streetCheck(query(geocodeUrl(candidate,key),null,"geocode",limit),candidate)
+            if(check.status==GeocodeStatus.MULTIPLE) { report(check); return null }
+            check.area?.let { report(check); return candidate to it }
+            if(geocodeEvidence.compare(check,best)>0) best=check
+        }
+        report(best)
+        return null
+    }
     override fun drivingSeconds(from: Point,to: Point,limit: Deadline): Double? {
         fun coord(p: Point)=JSONObject().put("location",JSONObject().put("latLng",JSONObject().put("latitude",p.lat).put("longitude",p.lon)))
         val body=JSONObject().put("origin",coord(from)).put("destination",coord(to)).put("travelMode","DRIVE")
@@ -336,6 +349,71 @@ internal class GoogleMaps(private val ctx: Context,private val config: Config,
                 interpolated.size>1 -> GeocodeCheck(GeocodeStatus.MULTIPLE)
                 else -> checked.maxWithOrNull(geocodeEvidence) ?: GeocodeCheck(GeocodeStatus.EMPTY)
             }
+        }
+        private fun componentIssue(components: JSONArray,field: GeocodeField,types: Set<String>,value: String): GeocodeIssue? {
+            var present=false
+            val canon=if(field==GeocodeField.NUMBER) AddressParser::canonNumber else AddressParser::canon
+            val expected=canon(value)
+            for(i in 0 until components.length()) {
+                val o=components.optJSONObject(i) ?: continue
+                val kinds=o.optJSONArray("types") ?: continue
+                if((0 until kinds.length()).none { j -> kinds.optString(j) in types }) continue
+                val names=listOf(o.optString("long_name"),o.optString("short_name")).map(canon)
+                // Prefer the full number if Google supplies it; an abbreviated number cannot override it.
+                if(field==GeocodeField.NUMBER) {
+                    val full=names.firstOrNull { it.isNotEmpty() } ?: continue
+                    if(expected==full) return null
+                    present=true; continue
+                }
+                if(expected in names) return null
+                if(names.any { it.isNotEmpty() }) present=true
+            }
+            return GeocodeIssue(field,missing=!present)
+        }
+        /** The components a verified result must match; the house number only when the alert carried one. */
+        private fun componentIssues(components: JSONArray,c: Candidate,withNumber: Boolean): List<GeocodeIssue> = listOfNotNull(
+            componentIssue(components,GeocodeField.STREET,setOf("route"),c.street),
+            if(withNumber) componentIssue(components,GeocodeField.NUMBER,setOf("street_number"),c.number) else null,
+            componentIssue(components,GeocodeField.CITY,setOf("locality","postal_town","sublocality","sublocality_level_1"),c.city),
+            componentIssue(components,GeocodeField.COUNTRY,setOf("country"),"IL")
+        )
+        fun streetCheck(obj: JSONObject,c: Candidate): GeocodeCheck {
+            when(obj.optString("status")) {
+                "ZERO_RESULTS" -> return GeocodeCheck(GeocodeStatus.ZERO)
+                "OVER_DAILY_LIMIT","OVER_QUERY_LIMIT" -> throw GeoFailure(Why.QUOTA)
+                "REQUEST_DENIED" -> throw GeoFailure(Why.KEY)
+                "OK" -> Unit
+                else -> throw GeoFailure(Why.SERVICE)
+            }
+            val results=obj.optJSONArray("results") ?: throw GeoFailure(Why.SERVICE)
+            val checked=(0 until results.length()).map { inspectStreet(results.getJSONObject(it),c) }
+            val areas=checked.mapNotNull { it.area }.distinct()
+            return when {
+                areas.size==1 -> GeocodeCheck(GeocodeStatus.EXACT,area=areas[0])
+                areas.size>1 -> GeocodeCheck(GeocodeStatus.MULTIPLE)
+                else -> checked.maxWithOrNull(geocodeEvidence) ?: GeocodeCheck(GeocodeStatus.EMPTY)
+            }
+        }
+        private fun inspectStreet(result: JSONObject,c: Candidate): GeocodeCheck {
+            if(result.optBoolean("partial_match")) return GeocodeCheck(GeocodeStatus.PARTIAL)
+            val types=result.optJSONArray("types")
+            val kinds=(0 until (types?.length() ?: 0)).map { types!!.optString(it) }.toSet()
+            // Only a named route is a street; a neighborhood or a city is not.
+            if("route" !in kinds) return GeocodeCheck(GeocodeStatus.NOT_ROOFTOP)
+            val geometry=result.optJSONObject("geometry") ?: return GeocodeCheck(GeocodeStatus.NOT_ROOFTOP)
+            val components=result.optJSONArray("address_components") ?: JSONArray()
+            val issues=componentIssues(components,c,withNumber=false)
+            if(issues.isNotEmpty()) return GeocodeCheck(GeocodeStatus.COMPONENT,issues=issues)
+            val box=geometry.optJSONObject("bounds") ?: geometry.optJSONObject("viewport") ?: return GeocodeCheck(GeocodeStatus.NOT_ROOFTOP)
+            val ne=box.optJSONObject("northeast") ?: return GeocodeCheck(GeocodeStatus.COORDINATES)
+            val sw=box.optJSONObject("southwest") ?: return GeocodeCheck(GeocodeStatus.COORDINATES)
+            val north=ne.optDouble("lat",Double.NaN); val east=ne.optDouble("lng",Double.NaN)
+            val south=sw.optDouble("lat",Double.NaN); val west=sw.optDouble("lng",Double.NaN)
+            if(!north.isFinite() || !south.isFinite() || !east.isFinite() || !west.isFinite() || north<south || east<west)
+                return GeocodeCheck(GeocodeStatus.COORDINATES)
+            val centre=Point((north+south)/2,(east+west)/2)
+            if(!centre.valid) return GeocodeCheck(GeocodeStatus.COORDINATES)
+            return GeocodeCheck(GeocodeStatus.EXACT,area=StreetArea(centre,north,south,east,west))
         }
         fun trafficDuration(result: JSONObject): Double? {
             if (result.optJSONObject("fallbackInfo")?.length()?.let { it>0 } == true) return null
@@ -383,32 +461,7 @@ internal class GoogleMaps(private val ctx: Context,private val config: Config,
             val geometry=result.optJSONObject("geometry") ?: return GeocodeCheck(GeocodeStatus.NOT_ROOFTOP)
             val kind=geometry.optString("location_type")
             val components=result.optJSONArray("address_components") ?: JSONArray()
-            fun issue(field: GeocodeField,types: Set<String>,value: String): GeocodeIssue? {
-                var present=false
-                val canon=if(field==GeocodeField.NUMBER) AddressParser::canonNumber else AddressParser::canon
-                val expected=canon(value)
-                for(i in 0 until components.length()) {
-                    val o=components.optJSONObject(i) ?: continue
-                    val kinds=o.optJSONArray("types") ?: continue
-                    if((0 until kinds.length()).none { j -> kinds.optString(j) in types }) continue
-                    val names=listOf(o.optString("long_name"),o.optString("short_name")).map(canon)
-                    // Prefer the full number if Google supplies it; an abbreviated number cannot override it.
-                    if(field==GeocodeField.NUMBER) {
-                        val full=names.firstOrNull { it.isNotEmpty() } ?: continue
-                        if(expected==full) return null
-                        present=true; continue
-                    }
-                    if(expected in names) return null
-                    if(names.any { it.isNotEmpty() }) present=true
-                }
-                return GeocodeIssue(field,missing=!present)
-            }
-            val issues=listOfNotNull(
-                issue(GeocodeField.STREET,setOf("route"),c.street),
-                issue(GeocodeField.NUMBER,setOf("street_number"),c.number),
-                issue(GeocodeField.CITY,setOf("locality","postal_town","sublocality","sublocality_level_1"),c.city),
-                issue(GeocodeField.COUNTRY,setOf("country"),"IL")
-            )
+            val issues=componentIssues(components,c,withNumber=true)
             if(issues.isNotEmpty()) return GeocodeCheck(GeocodeStatus.COMPONENT,issues=issues)
             // An interpolated position on the named street at the matched number is used, and marked in the journal;
             // anything looser is not.

@@ -28,7 +28,9 @@ class FilterTest {
         assertEquals("Fixture Road",AddressParser.parse("Address: Fixture Road 19, Fixture City, Israel.").single().street)
     }
     @Test fun missingNumberMalformedAndConflictingAddressesFailOpen() {
-        listOf("יפו, עיר בדיקה, ישראל", "הודעה בלבד", "יפו 14, עיר בדיקה, ישראל. יפו 15, עיר בדיקה, ישראל", "עיר בדיקה, ישראל").forEach {
+        // A street without a house number is kept, but only as a street to judge as a whole.
+        assertTrue(AddressParser.parse("יפו, עיר בדיקה, ישראל").all { it.streetOnly })
+        listOf("הודעה בלבד", "יפו 14, עיר בדיקה, ישראל. יפו 15, עיר בדיקה, ישראל", "עיר בדיקה, ישראל").forEach {
             assertTrue(it,AddressParser.parse(it).isEmpty())
         }
     }
@@ -38,9 +40,9 @@ class FilterTest {
         assertEquals(listOf(destination),AddressParser.parse(withVenue))
         for(input in listOf(
             "שדרת הבדיקה 27 (אולם הבדיקה), שדרת הדוגמה 25, עיר בדיקה, ישראל",
-            "במרכז הדוגמה (אולם הבדיקה), שדרת הדוגמה, עיר בדיקה, ישראל",
             "$withVenue. שדרת הדוגמה 27, עיר בדיקה, ישראל"
         )) assertTrue(input,AddressParser.parse(input).isEmpty())
+        assertTrue(AddressParser.parse("במרכז הדוגמה (אולם הבדיקה), שדרת הדוגמה, עיר בדיקה, ישראל").all { it.streetOnly })
         // One numbered field among venue or description fields is still a single address.
         assertEquals(listOf(destination),AddressParser.parse("במרכז הדוגמה (אולם הבדיקה, שדרת הדוגמה 25, עיר בדיקה, ישראל"))
         assertEquals(listOf(destination),AddressParser.parse("במרכז הדוגמה (אולם הבדיקה), חצר הבדיקה, שדרת הדוגמה 25, עיר בדיקה, ישראל"))
@@ -63,7 +65,8 @@ class FilterTest {
         assertEquals(withAlternate,AddressParser.parse("ניסוי (חלופי) דוגמה 25, עיר בדיקה, ישראל"))
         assertEquals(withAlternate,AddressParser.parse("מתחם בדיקה, ניסוי (חלופי) דוגמה 25, עיר בדיקה, 9876543, ישראל"))
         assertEquals(listOf(embedded),AddressParser.parse("ניסוי דוגמה 25, עיר בדיקה, 9876543, ישראל"))
-        for(raw in listOf("ניסוי דוגמה, עיר בדיקה, 9876543, ישראל", "ניסוי (חלופי 9) דוגמה 25, עיר בדיקה, ישראל",
+        assertTrue(AddressParser.parse("ניסוי דוגמה, עיר בדיקה, 9876543, ישראל").all { it.streetOnly })
+        for(raw in listOf("ניסוי (חלופי 9) דוגמה 25, עיר בדיקה, ישראל",
             "ניסוי (חלופי) (עוד) דוגמה 25, עיר בדיקה, ישראל", "ניסוי (ליד הכניסה) דוגמה 25, עיר בדיקה, ישראל",
             "ניסוי דוגמה 25, עיר בדיקה, 98765, ישראל",
             "ניסוי דוגמה 25, עיר בדיקה, 9876543, עיר אחרת, ישראל")) {
@@ -119,8 +122,8 @@ class FilterTest {
         }
         assertEquals(listOf(Candidate("שדרת הדוגמה","25","עיר בדיקה")),
             AddressParser.parse("במרכז הדוגמה, שדרת הדוגמה 25, עיר בדיקה, ישראל"))
+        assertTrue(AddressParser.parse("במרכז הדוגמה, עיר בדיקה, ישראל").all { it.streetOnly })
         for(raw in listOf(
-            "במרכז הדוגמה, עיר בדיקה, ישראל",
             "שדרת הבדיקה 27, שדרת הדוגמה 25, עיר בדיקה, ישראל",
             "במרכז הדוגמה, שדרת הדוגמה, עיר בדיקה, ישראל",
             "במרכז הדוגמה, שדרת הדוגמה 25, עיר בדיקה")) assertTrue(raw,AddressParser.parse(raw).isEmpty())
@@ -148,6 +151,31 @@ class FilterTest {
         assertEquals(Why.PLACE,silent.why); assertNull(silent.code)
         assertEquals("התאמה חלקית",GeocodeDiagnostic(GeocodeStatus.PARTIAL).code)
         assertEquals("לא נמצאה כתובת",GeocodeDiagnostic(GeocodeStatus.ZERO).code)
+    }
+    @Test fun aStreetWithoutHouseNumberIsFilteredOnlyWhenTheWholeStreetIsFar() {
+        val text="בשדרת הדוגמה, עיר בדיקה, ישראל"
+        val parsed=AddressParser.parse(text)
+        assertTrue(parsed.isNotEmpty()); assertTrue(parsed.all { it.streetOnly && it.number.isEmpty() })
+        assertEquals("שדרת הדוגמה",parsed.first().street)
+        assertTrue(AddressParser.parse("בשדרת הדוגמה 8, עיר בדיקה, ישראל").none { it.streetOnly })
+        fun maps(area: StreetArea?)=object: MapProvider {
+            override fun locate(candidates:List<Candidate>,limit:Deadline):Pair<Candidate,Point>?=error("must not look for a house number")
+            override fun drivingSeconds(from:Point,to:Point,limit:Deadline):Double?=error("must not calculate a route")
+            override fun streetArea(candidates:List<Candidate>,limit:Deadline)=area?.let { candidates.first() to it }
+        }
+        val nearArea=StreetArea(there,1.80,1.76,2.24,2.20)
+        val near=Filter(maps(nearArea),{true},{close}).decide(Alert("פנצ'ר",text),emptyList(),emptyList(),10,Deadline({0}))
+        assertEquals(Why.STREET_NEAR,near.why); assertTrue(near.forward); assertEquals("רחוב בטווח",near.forwardSource(false)); assertNull(near.destination)
+        val farArea=StreetArea(Point(3.0,3.0),3.01,2.99,3.01,2.99)
+        val far=Filter(maps(farArea),{true},{close}).decide(Alert("פנצ'ר",text),emptyList(),emptyList(),10,Deadline({0}))
+        assertEquals(Why.STREET_FAR,far.why); assertFalse(far.forward); assertEquals("מצב ניסיון",far.forwardSource(true))
+        assertEquals(Why.PLACE,Filter(maps(null),{true},{close}).decide(Alert("פנצ'ר",text),emptyList(),emptyList(),10,Deadline({0})).why)
+        assertEquals(Why.LOCATION,Filter(maps(nearArea),{true},{null}).decide(Alert("פנצ'ר",text),emptyList(),emptyList(),10,Deadline({0})).why)
+        assertEquals(Why.WORD,Filter(maps(farArea),{true},{close}).decide(Alert("ילד לכוד",text),listOf("ילד"),emptyList(),10,Deadline({0})).why)
+        // A street that reaches a drawn area is never filtered on distance.
+        val farZone=Zone("אזור רחוק",listOf(Point(2.99,2.99),Point(2.99,3.01),Point(3.01,3.01),Point(3.01,2.99)))
+        val inZone=Filter(maps(farArea),{true},{close}).decide(Alert("פנצ'ר",text),emptyList(),listOf(farZone),10,Deadline({0}))
+        assertEquals(Why.STREET_NEAR,inZone.why); assertTrue(inZone.forward)
     }
     @Test fun polygonBoundaryConcavityAndInvalidShapes() {
         assertTrue(Geometry.valid(square)); assertTrue(Geometry.contains(square,there)); assertTrue(Geometry.contains(square,square[1]))

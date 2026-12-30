@@ -11,16 +11,31 @@ internal data class Fix(val point: Point, val accuracyM: Double, val ageSec: Dou
     val usable get() = point.valid && accuracyM in 0.1..100.0 && ageSec in 0.0..30.0
 }
 internal data class Zone(val name: String, val vertices: List<Point>)
-internal data class Candidate(val street: String, val number: String, val city: String, val crossStreet: String? = null) {
-    val query get() = if(crossStreet==null) "$street $number, $city" else "$street & $crossStreet, $city"
-    val display get() = if(crossStreet==null) "$query, ישראל" else "צומת $street / $crossStreet, $city, ישראל"
+internal data class Candidate(val street: String, val number: String, val city: String, val crossStreet: String? = null,
+                              val streetOnly: Boolean = false) {
+    val query get() = when {
+        crossStreet!=null -> "$street & $crossStreet, $city"
+        streetOnly -> "$street, $city"
+        else -> "$street $number, $city"
+    }
+    val display get() = when {
+        crossStreet!=null -> "צומת $street / $crossStreet, $city, ישראל"
+        streetOnly -> "$street, $city, ישראל"
+        else -> "$query, ישראל"
+    }
+}
+/** The extent of a named street, so a decision can depend on the nearest part of the whole street. */
+internal data class StreetArea(val centre: Point,val north: Double,val south: Double,val east: Double,val west: Double) {
+    fun nearestTo(p: Point): Point = Point(p.lat.coerceIn(south,north), p.lon.coerceIn(west,east))
 }
 internal data class Alert(val title: String, val text: String)
 internal enum class Why(val label: String, val forward: Boolean = true) {
     WORD("מילת חירום"), ZONE("בתוך אזור שהגדרת"), AIR("רחוק מדי גם בקו אווירי", false),
     NEAR("זמן הנסיעה בטווח"), FAR("זמן הנסיעה ארוך מדי", false), ADDRESS("הכתובת לא זוהתה בוודאות"),
     PLACE("לא נמצאה התאמה מדויקת ויחידה לכתובת"),
-    VENUE_CONFLICT("שם המקום והכתובת בהתראה אינם תואמים בוודאות"), LOCATION("אין מיקום מדויק ועדכני"),
+    VENUE_CONFLICT("שם המקום והכתובת בהתראה אינם תואמים בוודאות"),
+    STREET_NEAR("זוהה רחוב בלבד, והרחוב בטווח"), STREET_FAR("כל הרחוב רחוק מדי", false),
+    LOCATION("אין מיקום מדויק ועדכני"),
     NETWORK("אין חיבור לאינטרנט"), SERVICE("שגיאה בשירות המפות"), QUOTA("מכסת המפות מוצתה"),
     KEY("חסר מפתח מפות או שהמפתח נדחה"), TIME("לא התקבלה החלטה תוך 15 שניות"),
     ROUTE("לא התקבל זמן נסיעה אמין"), HEALTH("הרשאה או מצב ההאזנה השתנו"),
@@ -36,6 +51,7 @@ internal data class Decision(val why: Why, val address: String? = null, val dest
         why==Why.WORD -> "מילת חירום"
         why==Why.ZONE -> detail?.takeIf { it.isNotBlank() } ?: "לא ידוע"
         why==Why.NEAR -> "זמן נסיעה"
+        why==Why.STREET_NEAR -> "רחוב בטווח"
         else -> "לא ידוע"
     }
     fun forwardSourceLine(trial: Boolean): String? = forwardSource(trial)?.let { "מקור ההעברה: $it" }
@@ -44,6 +60,8 @@ internal class GeoFailure(val why: Why) : Exception(why.name)
 internal interface MapProvider {
     fun locate(candidates: List<Candidate>, limit: Deadline): Pair<Candidate, Point>?
     fun drivingSeconds(from: Point, to: Point, limit: Deadline): Double?
+    /** Extent of a named street, used only when the alert carries no house number. */
+    fun streetArea(candidates: List<Candidate>, limit: Deadline): Pair<Candidate, StreetArea>? = null
 }
 internal class Deadline(private val clock: () -> Long, span: Long = 15_000) {
     private val end = clock() + span
@@ -119,8 +137,12 @@ internal object AddressParser {
         val numbered=parsed.filter { it.second.isNotEmpty() }
         // Exactly one field may carry the house number. A venue or campus name before it is fine, but any other
         // field with a number keeps the address unresolved instead of silently choosing between addresses.
-        if(numbered.size!=1 || parsed.any { it.second.isEmpty() && it.first.any(Char::isDigit) }) return emptyList()
-        return numbered.single().second
+        if(numbered.size==1 && parsed.none { it.second.isEmpty() && it.first.any(Char::isDigit) }) return numbered.single().second
+        if(numbered.isNotEmpty()) return emptyList()
+        // No house number anywhere: the street alone is still worth checking, and only the whole street can decide.
+        val names=parts.filter { it.none(Char::isDigit) && validName.matches(it) && it.split(Regex("\\s+")).size<=6 }
+        if(names.size!=1) return emptyList()
+        return listOf(Candidate(names.single(),"",city,streetOnly=true))
     }
     private fun numberedSlot(slot: AddressSlot): Candidate? = numberedVariants(slot).firstOrNull()
     private fun crossing(slot: AddressSlot): Candidate? {
@@ -201,8 +223,27 @@ internal class Filter(private val provider: MapProvider, private val online: () 
             if(!online()) return Decision(Why.NETWORK,address)
             val alias=VenueAlias.resolve(alert.text,venueAliases)
             if(alias.conflict) return Decision(Why.VENUE_CONFLICT)
-            val candidates=streetCandidates.ifEmpty { listOfNotNull(alias.address) }
+            // A confirmed venue address beats a street-only guess for the same text.
+            val candidates=if(streetCandidates.isEmpty() || (alias.address!=null && streetCandidates.all { it.streetOnly }))
+                listOfNotNull(alias.address) else streetCandidates
             if(candidates.isEmpty()) return Decision(Why.ADDRESS)
+            if(candidates.all { it.streetOnly }) {
+                // Without a house number only the whole street can decide, and only when every part of it is far.
+                val area=provider.streetArea(candidates,limit) ?: return Decision(Why.PLACE, address, code=lastGeocode()?.code)
+                limit.remaining()
+                address=area.first.display
+                val here=origin(limit)?.takeIf { it.usable } ?: return Decision(Why.LOCATION, address)
+                limit.remaining()
+                if(!online()) return Decision(Why.NETWORK, address)
+                // A street that reaches a drawn area is kept, whatever the distance.
+                val box=area.second
+                val inZone=zones.any { z -> Geometry.contains(z.vertices,box.centre) ||
+                    z.vertices.any { v -> v.lat in box.south..box.north && v.lon in box.west..box.east } }
+                if(inZone) return Decision(Why.STREET_NEAR, address)
+                val nearest=area.second.nearestTo(here.point)
+                val lower=Geometry.distance(here.point, nearest) - here.accuracyM*2 - here.ageSec*(120_000.0/3600) - 100.0
+                return Decision(if(lower > maxMinutes*2_000.0) Why.STREET_FAR else Why.STREET_NEAR, address)
+            }
             val match = provider.locate(candidates, limit) ?: return Decision(Why.PLACE, address, code=lastGeocode()?.code)
             limit.remaining()
             if (!match.second.valid) return Decision(Why.PLACE, address, code=lastGeocode()?.code)

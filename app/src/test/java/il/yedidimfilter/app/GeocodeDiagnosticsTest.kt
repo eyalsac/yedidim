@@ -140,6 +140,30 @@ class GeocodeDiagnosticsTest {
             .decide(Alert("פנצ׳ר",full),emptyList(),emptyList(),10,Deadline({0}))
         assertEquals(Why.NEAR,d.why); assertEquals(420.0,d.seconds); assertEquals("מיקום מקורב לאורך הרחוב",d.code)
     }
+    @Test fun streetOnlyLookupNeedsOneRouteWithBoundsAndMatchingComponents() {
+        val c=Candidate("שדרת הדוגמה","","עיר בדיקה",streetOnly=true)
+        fun bounds(n:Double=1.80,s:Double=1.76,e:Double=2.24,w:Double=2.20)=JSONObject()
+            .put("northeast",JSONObject().put("lat",n).put("lng",e)).put("southwest",JSONObject().put("lat",s).put("lng",w))
+        fun street(types:List<String> = listOf("route"), city:String=c.city, country:String="IL", partial:Boolean=false,
+                   box:JSONObject?=bounds(), name:String=c.street)=JSONObject()
+            .put("types",JSONArray().apply { types.forEach { put(it) } })
+            .put("partial_match",partial)
+            .put("address_components",JSONArray().put(component(name,name,"route")).put(component(city,city,"locality"))
+                .put(component("ישראל",country,"country")))
+            .apply { box?.let { put("geometry",JSONObject().put("bounds",it)) } }
+        val check=GoogleMaps.streetCheck(ok(street()),c)
+        assertEquals(GeocodeStatus.EXACT,check.status)
+        assertEquals(StreetArea(Point(1.78,2.22),1.80,1.76,2.24,2.20),check.area)
+        assertEquals(Point(1.78,2.20),check.area!!.nearestTo(Point(1.78,1.00)))
+        assertEquals(GeocodeStatus.NOT_ROOFTOP,GoogleMaps.streetCheck(ok(street(types=listOf("neighborhood","political"))),c).status)
+        assertEquals(GeocodeStatus.COMPONENT,GoogleMaps.streetCheck(ok(street(city="עיר אחרת")),c).status)
+        assertEquals(GeocodeStatus.COMPONENT,GoogleMaps.streetCheck(ok(street(name="רחוב אחר")),c).status)
+        assertEquals(GeocodeStatus.PARTIAL,GoogleMaps.streetCheck(ok(street(partial=true)),c).status)
+        assertEquals(GeocodeStatus.NOT_ROOFTOP,GoogleMaps.streetCheck(ok(street(box=null)),c).status)
+        assertEquals(GeocodeStatus.MULTIPLE,GoogleMaps.streetCheck(ok(street(),street(box=bounds(3.0,2.9,3.2,3.1))),c).status)
+        assertNull(GoogleMaps.streetCheck(JSONObject().put("status","ZERO_RESULTS"),c).area)
+        assertEquals("שדרת הדוגמה, עיר בדיקה",c.query)
+    }
     @Test fun providerDenialRemainsAKeyFailureAndNeverProvidesEta() {
         for(code in listOf(401,403)) assertEquals(Why.KEY,assertThrows(GeoFailure::class.java) { GoogleMaps.requireOkHttp(code) }.why)
         val d=runFilter { GoogleMaps.response(JSONObject().put("status","REQUEST_DENIED"),it).point?.let { p -> it to p } }
