@@ -29,12 +29,19 @@ internal data class StreetArea(val centre: Point,val north: Double,val south: Do
     fun nearestTo(p: Point): Point = Point(p.lat.coerceIn(south,north), p.lon.coerceIn(west,east))
 }
 internal data class Alert(val title: String, val text: String)
+/** Quiet hours, in minutes from midnight; the window may cross midnight. */
+internal fun quietAt(enabled: Boolean,start: Int,end: Int,minute: Int): Boolean {
+    if(!enabled || start==end || minute !in 0..1439) return false
+    val s=start.coerceIn(0,1439); val e=end.coerceIn(0,1439)
+    return if(s<e) minute in s until e else minute>=s || minute<e
+}
 internal enum class Why(val label: String, val forward: Boolean = true) {
     WORD("מילת חירום"), ZONE("בתוך אזור שהגדרת"), AIR("רחוק מדי גם בקו אווירי", false),
     NEAR("זמן הנסיעה בטווח"), FAR("זמן הנסיעה ארוך מדי", false), ADDRESS("הכתובת לא זוהתה בוודאות"),
     PLACE("לא נמצאה התאמה מדויקת ויחידה לכתובת"),
     VENUE_CONFLICT("שם המקום והכתובת בהתראה אינם תואמים בוודאות"),
     STREET_NEAR("זוהה רחוב בלבד, והרחוב בטווח"), STREET_FAR("כל הרחוב רחוק מדי", false),
+    QUIET("שעות שקט: עוברות רק מילות חירום", false),
     LOCATION("אין מיקום מדויק ועדכני"),
     NETWORK("אין חיבור לאינטרנט"), SERVICE("שגיאה בשירות המפות"), QUOTA("מכסת המפות מוצתה"),
     KEY("חסר מפתח מפות או שהמפתח נדחה"), TIME("לא התקבלה החלטה תוך 15 שניות"),
@@ -211,13 +218,15 @@ internal object Geometry {
 
 internal class Filter(private val provider: MapProvider, private val online: () -> Boolean, private val origin: (Deadline) -> Fix?,
                       private val lastGeocode: () -> GeocodeDiagnostic? = { null }) {
-    fun decide(alert: Alert, words: List<String>, zones: List<Zone>, maxMinutes: Int, limit: Deadline, venueAliases: List<VenueAlias> = emptyList()): Decision {
+    fun decide(alert: Alert, words: List<String>, zones: List<Zone>, maxMinutes: Int, limit: Deadline,
+               venueAliases: List<VenueAlias> = emptyList(), quiet: Boolean = false): Decision {
         var address: String? = null
         var destination: Point? = null
         var intersection=false
         try {
             limit.remaining()
             urgent(alert, words)?.let { return Decision(Why.WORD, AddressParser.parse(alert.text).lastOrNull()?.takeIf { c -> c.crossStreet==null }?.display, detail = it) }
+            if(quiet) return Decision(Why.QUIET)
             val streetCandidates=AddressParser.parse(alert.text)
             address=streetCandidates.lastOrNull()?.takeIf { it.crossStreet==null }?.display
             if(!online()) return Decision(Why.NETWORK,address)

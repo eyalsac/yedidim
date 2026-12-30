@@ -185,6 +185,19 @@ class FilterTest {
         val airMaps=maps(farArea,900.0)
         assertEquals(Why.STREET_FAR,decide(airMaps).why); assertEquals(listOf("street"),airMaps.calls)
     }
+    @Test fun quietHoursPassOnlyUrgentWordsAndSkipTheProvider() {
+        assertTrue(quietAt(true,23*60,6*60+30,2*60)); assertTrue(quietAt(true,23*60,6*60+30,23*60))
+        assertFalse(quietAt(true,23*60,6*60+30,6*60+30)); assertFalse(quietAt(true,23*60,6*60+30,12*60))
+        assertTrue(quietAt(true,8*60,12*60,9*60)); assertFalse(quietAt(true,8*60,12*60,12*60))
+        assertFalse(quietAt(false,8*60,12*60,9*60)); assertFalse(quietAt(true,10*60,10*60,10*60))
+        val maps=Maps(there); val filter=Filter(maps,{true},{close})
+        val quiet=filter.decide(input,emptyList(),emptyList(),10,Deadline({0}),quiet=true)
+        assertEquals(Why.QUIET,quiet.why); assertFalse(quiet.forward); assertTrue(maps.calls.isEmpty())
+        assertEquals("מצב ניסיון",quiet.forwardSource(true)); assertNull(quiet.forwardSource(false))
+        val urgent=filter.decide(Alert("ילד לכוד",input.text),listOf("ילד"),emptyList(),10,Deadline({0}),quiet=true)
+        assertEquals(Why.WORD,urgent.why); assertTrue(urgent.forward); assertTrue(maps.calls.isEmpty())
+        assertEquals(Why.NEAR,filter.decide(input,emptyList(),emptyList(),10,Deadline({0}),quiet=false).why)
+    }
     @Test fun polygonBoundaryConcavityAndInvalidShapes() {
         assertTrue(Geometry.valid(square)); assertTrue(Geometry.contains(square,there)); assertTrue(Geometry.contains(square,square[1]))
         assertTrue(Geometry.contains(square,Point(1.77,2.22))); assertFalse(Geometry.contains(square,Point(1.76,2.22)))

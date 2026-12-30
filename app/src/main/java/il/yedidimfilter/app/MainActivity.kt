@@ -222,6 +222,10 @@ class MainActivity: Activity() {
             result.text=sourceLabel(); toast("המקור נבחר. לאחר שינוי מקור, צריך להפעיל מחדש במצב ניסיון.")
         }.setNegativeButton("ביטול",null).show()
     }
+    private fun clock(minutes: Int)=String.format(java.util.Locale.ROOT,"%02d:%02d",minutes/60,minutes%60)
+    private fun pickTime(current: Int,set: (Int)->Unit) {
+        android.app.TimePickerDialog(this,{ _: android.widget.TimePicker,h: Int,m: Int -> set(h*60+m) },current/60,current%60,true).show()
+    }
     private fun settings() {
         if(aliasesOpen) { venueAliases(); return }
         header("הגדרות", "בחר מקור, זמן נסיעה וצליל. המפתח נשמר רק במכשיר.")
@@ -236,6 +240,12 @@ class MainActivity: Activity() {
             if(terms.size>100 || terms.any { it.length>60 }) { words.error="עד 100 ביטויים, 60 תווים לכל ביטוי"; return@button }
             cfg.minutes=n; cfg.words=terms; toast("הכללים נשמרו")
         },14)
+        val quiet=card("שעות שקט")
+        paragraph(quiet,"בשעות האלה עוברות רק מילות חירום. כל השאר נשמר ביומן ולא נשלח, גם במצב רגיל.")
+        toggle(quiet,"פעיל",cfg.quietEnabled,"מומלץ להפעיל רק אחרי שבדקת את הסינון ביום.") { _,b -> cfg.quietEnabled=b; render() }
+        add(quiet,button("משעה ${clock(cfg.quietStart)}") { pickTime(cfg.quietStart) { cfg.quietStart=it; render() } },7)
+        add(quiet,button("עד ${clock(cfg.quietEnd)}") { pickTime(cfg.quietEnd) { cfg.quietEnd=it; render() } },5)
+        paragraph(quiet,if(cfg.quietEnabled) "פעיל: ${clock(cfg.quietStart)} עד ${clock(cfg.quietEnd)}" else "כבוי. כל ההתראות נבדקות לפי הכללים הרגילים.",4)
         val namedPlaces=card("שמות מקומות")
         paragraph(namedPlaces,"שמות חלופיים לכתובות שאתם מאשרים. הרשימה נשמרת במכשיר בלבד.")
         add(namedPlaces,button("ניהול שמות מקומות") { aliasesOpen=true; render() },7)
@@ -580,7 +590,7 @@ class MainActivity: Activity() {
                 var geocode: GeocodeDiagnostic?=null
                 val report: (GeocodeDiagnostic)->Unit={ geocode=it }
                 val testFilter=testFilterOverride?.invoke(report) ?: makeFilter(this,cfg,report)
-                val d=testFilter.decide(a,cfg.words,cfg.zones,cfg.minutes,Deadline({SystemClock.elapsedRealtime()},15_000-(SystemClock.elapsedRealtime()-stamp)),venueAliases=cfg.venueAliases)
+                val d=testFilter.decide(a,cfg.words,cfg.zones,cfg.minutes,Deadline({SystemClock.elapsedRealtime()},15_000-(SystemClock.elapsedRealtime()-stamp)),venueAliases=cfg.venueAliases,quiet=cfg.quietNow())
                 runOnUiThread { display(d,geocode) }
             }
             ui.postDelayed({ if(!done.get()) { task.cancel(true); display(Decision(Why.TIME)) } },15_000)

@@ -81,6 +81,19 @@ class AndroidSmokeTest {
         confirm(dialog())
         assertTrue(cfg.venueAliases.isEmpty())
     }
+    @Test fun quietHoursAreStoredOnTheDeviceAndDefaultToOff() {
+        val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","settings")).setup().get()
+        val cfg=il.yedidimfilter.app.Config(a)
+        assertFalse(cfg.quietEnabled)
+        assertFalse(cfg.quietNow(3*60))
+        cfg.quietEnabled=true; cfg.quietStart=23*60; cfg.quietEnd=6*60+30
+        val stored=il.yedidimfilter.app.Config(a)
+        assertTrue(stored.quietEnabled); assertTrue(stored.quietNow(2*60)); assertFalse(stored.quietNow(12*60))
+        assertTrue(all(a.findViewById(android.R.id.content)).filterIsInstance<TextView>().any { it.text.contains("שעות שקט") })
+        assertTrue(all(a.findViewById(android.R.id.content)).filterIsInstance<Button>().any { it.text=="משעה 23:00" })
+        assertTrue(all(a.findViewById(android.R.id.content)).filterIsInstance<Button>().any { it.text=="עד 06:30" })
+        snapshot(a,"settings-quiet")
+    }
     @Test fun testEditorRunsUrgentPathWithoutSendingANotification() {
         val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","test")).setup().get()
         val root=a.findViewById<View>(android.R.id.content)

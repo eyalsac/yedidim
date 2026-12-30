@@ -41,6 +41,12 @@ internal class Config(private val context: Context) {
     var trial: Boolean get() = p.getBoolean("trial", true); set(v) { p.edit().putBoolean("trial",v).apply() }
     var pkg: String get() = p.getString("pkg", "") ?: ""; set(v) { p.edit().putString("pkg",v).apply() }
     var minutes: Int get() = p.getInt("minutes",10).coerceIn(1,120); set(v) { p.edit().putInt("minutes",v.coerceIn(1,120)).apply() }
+    var quietEnabled: Boolean get() = p.getBoolean("quiet_on", false); set(v) { p.edit().putBoolean("quiet_on",v).apply() }
+    var quietStart: Int get() = p.getInt("quiet_start",23*60); set(v) { p.edit().putInt("quiet_start",v.coerceIn(0,1439)).apply() }
+    var quietEnd: Int get() = p.getInt("quiet_end",6*60+30); set(v) { p.edit().putInt("quiet_end",v.coerceIn(0,1439)).apply() }
+    /** True inside the configured quiet window; only urgent words pass then. */
+    fun quietNow(minute: Int = java.time.LocalTime.now().let { it.hour*60+it.minute }): Boolean =
+        quietAt(quietEnabled,quietStart,quietEnd,minute)
     var words: List<String>
         get() = p.getString("words", null)?.split('\n')?.filter { it.isNotBlank() } ?: Filter.defaultWords
         set(v) { p.edit().putString("words", v.take(100).joinToString("\n")).apply() }
