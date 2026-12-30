@@ -286,22 +286,27 @@ class MainActivity: Activity() {
             cfg.minutes=n; cfg.words=terms; toast("הכללים נשמרו")
         },14)
         val quiet=card("שעות שקט")
-        paragraph(quiet,"בשעות האלה עוברות רק מילות חירום. כל השאר נשמר ביומן ולא נשלח, גם במצב רגיל.")
+        paragraph(quiet,"בשעות האלה עוברות רק מילות חירום. כל השאר נרשם ביומן. במצב סינון אמיתי ההתראה מוסרת; במצב ניסיון היא עדיין מוצגת, מסומנת \"היה מסונן\".")
         toggle(quiet,"פעיל",cfg.quietEnabled,"מומלץ להפעיל רק אחרי שבדקת את הסינון ביום.") { _,b -> cfg.quietEnabled=b; render() }
         add(quiet,button("משעה ${clock(cfg.quietStart)}") { pickTime(cfg.quietStart) { cfg.quietStart=it; render() } },7)
         add(quiet,button("עד ${clock(cfg.quietEnd)}") { pickTime(cfg.quietEnd) { cfg.quietEnd=it; render() } },5)
         paragraph(quiet,if(cfg.quietEnabled) "פעיל: ${clock(cfg.quietStart)} עד ${clock(cfg.quietEnd)}" else "כבוי. כל ההתראות נבדקות לפי הכללים הרגילים.",4)
-        val mainRoads=card("צירים ראשיים")
-        paragraph(mainRoads,"התראה שמציינת רק אחד הצירים האלה, בלי מספר בית, מסוננת תמיד. מילות חירום עוברות בכל מקרה, וכתובת עם מספר בית נבדקת כרגיל. הרשימה נשמרת במכשיר בלבד.")
-        val roads=field(mainRoads,"שם ציר בכל שורה",cfg.mainRoads.joinToString("\n"),multi=true)
-        add(mainRoads,button("שמור צירים") {
-            val list=roads.text.toString().split(Regex("[\n,;]+")).map(String::trim).filter(String::isNotEmpty).distinct()
-            if(list.size>60 || list.any { it.length>60 }) { roads.error="עד 60 צירים, 60 תווים לכל ציר"; return@button }
-            cfg.mainRoads=list; toast("הצירים נשמרו")
+        val black=card("רשימה שחורה")
+        paragraph(black,"התראה שמכילה אחד מהמחרוזות האלה מסוננת תמיד, גם עם מספר בית, ובלי לפנות לגוגל. מילות חירום עוברות בכל מקרה. מחרוזת שנמצאת גם בלבנה עוברת.")
+        val blackField=field(black,"מחרוזת בכל שורה",cfg.blackList.joinToString("\n"),multi=true)
+        add(black,button("שמור רשימה שחורה") {
+            val list=blackField.text.toString().split(Regex("[\n,;]+")).map(String::trim).filter(String::isNotEmpty).distinct()
+            if(list.size>60 || list.any { it.length>60 }) { blackField.error="עד 60 מחרוזות, 60 תווים לכל אחת"; return@button }
+            cfg.blackList=list; toast("הרשימה השחורה נשמרה")
         },7)
-        val namedPlaces=card("שמות מקומות")
-        paragraph(namedPlaces,"שמות חלופיים לכתובות שאתם מאשרים. הרשימה נשמרת במכשיר בלבד.")
-        add(namedPlaces,button("ניהול שמות מקומות") { aliasesOpen=true; render() },7)
+        val white=card("רשימה לבנה")
+        paragraph(white,"התראה שמכילה אחד מהמחרוזות האלה עוברת תמיד, בלי לפנות לגוגל. אם אותה מחרוזת נמצאת גם בשחורה, הלבנה מנצחת. הרשימות נשמרות במכשיר בלבד.")
+        val whiteField=field(white,"מחרוזת בכל שורה",cfg.whiteList.joinToString("\n"),multi=true)
+        add(white,button("שמור רשימה לבנה") {
+            val list=whiteField.text.toString().split(Regex("[\n,;]+")).map(String::trim).filter(String::isNotEmpty).distinct()
+            if(list.size>60 || list.any { it.length>60 }) { whiteField.error="עד 60 מחרוזות, 60 תווים לכל אחת"; return@button }
+            cfg.whiteList=list; toast("הרשימה הלבנה נשמרה")
+        },7)
         val sound=card("צליל")
         paragraph(sound,"הצליל והרטט תלויים גם בעוצמת ההתראות ובהגדרות הערוץ של Android.")
         add(sound,button("בחר צליל") {
@@ -643,7 +648,7 @@ class MainActivity: Activity() {
                 var geocode: GeocodeDiagnostic?=null
                 val report: (GeocodeDiagnostic)->Unit={ geocode=it }
                 val testFilter=testFilterOverride?.invoke(report) ?: makeFilter(this,cfg,report)
-                val d=testFilter.decide(a,cfg.words,cfg.zones,cfg.minutes,Deadline({SystemClock.elapsedRealtime()},15_000-(SystemClock.elapsedRealtime()-stamp)),venueAliases=cfg.venueAliases,quiet=cfg.quietNow(),mainRoads=cfg.mainRoads)
+                val d=testFilter.decide(a,cfg.words,cfg.zones,cfg.minutes,Deadline({SystemClock.elapsedRealtime()},15_000-(SystemClock.elapsedRealtime()-stamp)),quiet=cfg.quietNow(),white=cfg.whiteList,black=cfg.blackList)
                 runOnUiThread { display(d,geocode) }
             }
             ui.postDelayed({ if(!done.get()) { task.cancel(true); display(Decision(Why.TIME)) } },15_000)

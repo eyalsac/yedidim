@@ -212,6 +212,25 @@ class FilterTest {
         // No list at all keeps the old behaviour.
         assertEquals(Why.STREET_NEAR,decide(streetMaps(),text,roads=emptyList()).why)
     }
+    @Test fun whiteAndBlackListsDecideBeforeAnyGoogleCall() {
+        val alert=Alert("פנצ'ר","בדרך הדוגמה 8, עיר בדיקה, ישראל")
+        val m=Maps(there)
+        fun decide(words: List<String> = emptyList(),white: List<String> = emptyList(),black: List<String> = emptyList(),quiet: Boolean = false)=
+            Filter(m,{true},{close}).decide(alert,words,emptyList(),10,Deadline({0}),quiet=quiet,white=white,black=black)
+        val both=decide(white=listOf("הדוגמה"),black=listOf("הדוגמה"))
+        assertEquals(Why.WHITE,both.why); assertTrue(both.forward); assertTrue(m.calls.isEmpty())
+        val only=decide(black=listOf("הדוגמה"))
+        assertEquals(Why.BLACK,only.why); assertFalse(only.forward); assertTrue(m.calls.isEmpty())
+        assertEquals("הדוגמה",only.detail)
+        // An urgent word passes even when the black list matches.
+        assertEquals(Why.WORD,Filter(m,{true},{close}).decide(Alert("ילד לכוד","בדרך הדוגמה 8, עיר בדיקה, ישראל"),
+            listOf("ילד"),emptyList(),10,Deadline({0}),black=listOf("הדוגמה")).why)
+        // Quiet hours still pass only urgent words, so white does not override them.
+        assertEquals(Why.QUIET,decide(white=listOf("הדוגמה"),quiet=true).why)
+        // Case and repeated spaces do not matter, and a miss falls through to the normal path.
+        assertEquals(Why.BLACK,decide(black=listOf("  הדוגמה  ")).why)
+        assertEquals(Why.NEAR,decide(black=listOf("רחוב אחר")).why)
+    }
     @Test fun quietHoursPassOnlyUrgentWordsAndSkipTheProvider() {
         assertTrue(quietAt(true,23*60,6*60+30,2*60)); assertTrue(quietAt(true,23*60,6*60+30,23*60))
         assertFalse(quietAt(true,23*60,6*60+30,6*60+30)); assertFalse(quietAt(true,23*60,6*60+30,12*60))

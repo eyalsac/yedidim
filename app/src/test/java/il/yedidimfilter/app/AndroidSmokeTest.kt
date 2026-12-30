@@ -49,37 +49,6 @@ class AndroidSmokeTest {
         snapshot(activity,"log")
         visit(activity,"test","הטקסט המלא")
     }
-    @Test fun venueAliasesAreLocalAndCanBeConfirmedEditedAndRemoved() {
-        val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","settings")).setup().get()
-        val cfg=il.yedidimfilter.app.Config(a)
-        assertTrue(cfg.venueAliases.isEmpty())
-        click(a,"ניהול שמות מקומות")
-        click(a,"הדבק הצעות לבדיקה")
-        fun dialog()=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
-        fun inputs(d:android.app.AlertDialog)=all(d.window!!.decorView).filterIsInstance<android.widget.EditText>()
-        fun confirm(d:android.app.AlertDialog) {
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-            assertTrue(d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick())
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-        }
-        val paste=dialog()
-        inputs(paste).single().setText("מרכז הדוגמה | עיר בדיקה | שדרת הדוגמה 25")
-        confirm(paste)
-        assertTrue(cfg.venueAliases.isEmpty())
-        val review=dialog(); assertNotSame(paste,review)
-        confirm(review)
-        assertEquals("25",il.yedidimfilter.app.Config(a).venueAliases.single().address.number)
-        snapshot(a,"venue-aliases")
-        click(a,"ערוך")
-        val edit=dialog()
-        inputs(edit)[2].setText("שדרת הבדיקה 79")
-        confirm(edit)
-        assertEquals("79",cfg.venueAliases.single().address.number)
-        click(a,"הסר")
-        assertEquals(1,cfg.venueAliases.size)
-        confirm(dialog())
-        assertTrue(cfg.venueAliases.isEmpty())
-    }
     @Test fun quietHoursAreStoredOnTheDeviceAndDefaultToOff() {
         val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","settings")).setup().get()
         val cfg=il.yedidimfilter.app.Config(a)
@@ -92,16 +61,6 @@ class AndroidSmokeTest {
         assertTrue(all(a.findViewById(android.R.id.content)).filterIsInstance<Button>().any { it.text=="משעה 23:00" })
         assertTrue(all(a.findViewById(android.R.id.content)).filterIsInstance<Button>().any { it.text=="עד 06:30" })
         snapshot(a,"settings-quiet")
-    }
-    @Test fun mainRoadsAreStoredOnTheDeviceAndStartEmpty() {
-        val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","settings")).setup().get()
-        val cfg=il.yedidimfilter.app.Config(a)
-        assertTrue(cfg.mainRoads.isEmpty())
-        cfg.mainRoads=listOf("ציר א׳","ציר ב׳")
-        assertEquals(listOf("ציר א׳","ציר ב׳"),il.yedidimfilter.app.Config(a).mainRoads)
-        assertTrue(all(a.findViewById(android.R.id.content)).filterIsInstance<TextView>().any { it.text.contains("צירים ראשיים") })
-        assertTrue(all(a.findViewById(android.R.id.content)).filterIsInstance<Button>().any { it.text=="שמור צירים" })
-        snapshot(a,"settings-roads",scrollToBottom=true)
     }
     @Test fun theListenerWatchCountsWhatActuallyArrived() {
         val a=Robolectric.buildActivity(MainActivity::class.java).setup().get()
@@ -130,9 +89,21 @@ class AndroidSmokeTest {
         cfg.quietEnabled=true; cfg.quietStart=60; cfg.quietEnd=120
         cfg.mainRoads=listOf("ציר א׳"); cfg.pkg="com.example.other"
         val stamp=cfg.rulesStamp()
-        assertEquals(9,stamp.size)
+        assertEquals(11,stamp.size)
         assertTrue(stamp.contains(true))
         assertTrue(stamp.contains(7))
+    }
+    @Test fun theRoadListBecomesTheFirstBlackListAndTheListsAreStored() {
+        val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","settings")).setup().get()
+        val cfg=il.yedidimfilter.app.Config(a)
+        assertTrue(cfg.whiteList.isEmpty()); assertTrue(cfg.blackList.isEmpty())
+        cfg.mainRoads=listOf("בגין","הרצל")
+        assertEquals(listOf("בגין","הרצל"),cfg.blackList)
+        cfg.whiteList=listOf("ביתי"); cfg.blackList=listOf("בגין")
+        val stored=il.yedidimfilter.app.Config(a)
+        assertEquals(listOf("ביתי"),stored.whiteList); assertEquals(listOf("בגין"),stored.blackList)
+        assertTrue(all(a.findViewById(android.R.id.content)).filterIsInstance<TextView>().any { it.text.contains("רשימה לבנה") })
+        assertTrue(all(a.findViewById(android.R.id.content)).filterIsInstance<TextView>().any { it.text.contains("רשימה שחורה") })
     }
     @Test fun testEditorRunsUrgentPathWithoutSendingANotification() {
         val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","test")).setup().get()

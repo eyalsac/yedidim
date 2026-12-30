@@ -42,6 +42,7 @@ internal enum class Why(val label: String, val forward: Boolean = true) {
     VENUE_CONFLICT("שם המקום והכתובת בהתראה אינם תואמים בוודאות"),
     STREET_NEAR("זוהה רחוב בלבד, והרחוב בטווח"), STREET_FAR("כל הרחוב רחוק מדי", false),
     MAIN_ROAD("ציר ראשי מהרשימה, בלי מספר בית", false),
+    WHITE("מופיע ברשימה הלבנה"), BLACK("מופיע ברשימה השחורה", false),
     QUIET("שעות שקט: עוברות רק מילות חירום", false),
     LOCATION("אין מיקום מדויק ועדכני"),
     NETWORK("אין חיבור לאינטרנט"), SERVICE("שגיאה בשירות המפות"), QUOTA("מכסת המפות מוצתה"),
@@ -221,11 +222,20 @@ internal object Geometry {
 internal fun roadKey(s: String): String =
     AddressParser.canon(s.trim().replace(Regex("^(?:שדרות|שדרת|דרך|כביש\\s+מהיר|כביש)\\s+"), ""))
 
+/** A list entry matches when it appears in the alert after both are reduced to lower case and single spaces. */
+internal fun listMatch(entry: String, alert: Alert): Boolean {
+    val needle=entry.trim().lowercase(Locale.ROOT).replace(Regex("\\s+")," ")
+    if(needle.isEmpty()) return false
+    val hay=(alert.title+"\n"+alert.text).lowercase(Locale.ROOT).replace(Regex("\\s+")," ")
+    return hay.contains(needle)
+}
+
 internal class Filter(private val provider: MapProvider, private val online: () -> Boolean, private val origin: (Deadline) -> Fix?,
                       private val lastGeocode: () -> GeocodeDiagnostic? = { null }) {
     fun decide(alert: Alert, words: List<String>, zones: List<Zone>, maxMinutes: Int, limit: Deadline,
                venueAliases: List<VenueAlias> = emptyList(), quiet: Boolean = false,
-               mainRoads: List<String> = emptyList()): Decision {
+               mainRoads: List<String> = emptyList(), white: List<String> = emptyList(),
+               black: List<String> = emptyList()): Decision {
         var address: String? = null
         var destination: Point? = null
         var intersection=false
@@ -233,6 +243,10 @@ internal class Filter(private val provider: MapProvider, private val online: () 
             limit.remaining()
             urgent(alert, words)?.let { return Decision(Why.WORD, AddressParser.parse(alert.text).lastOrNull()?.takeIf { c -> c.crossStreet==null }?.display, detail = it) }
             if(quiet) return Decision(Why.QUIET)
+            // His own lists decide before any Google call: white always forwards, black always filters, white wins.
+            val addressGuess=AddressParser.parse(alert.text).lastOrNull()?.takeIf { it.crossStreet==null }?.display
+            if(white.any { listMatch(it,alert) }) return Decision(Why.WHITE,addressGuess,detail=white.first { listMatch(it,alert) }.trim())
+            if(black.any { listMatch(it,alert) }) return Decision(Why.BLACK,addressGuess,detail=black.first { listMatch(it,alert) }.trim())
             val streetCandidates=AddressParser.parse(alert.text)
             address=streetCandidates.lastOrNull()?.takeIf { it.crossStreet==null }?.display
             if(!online()) return Decision(Why.NETWORK,address)

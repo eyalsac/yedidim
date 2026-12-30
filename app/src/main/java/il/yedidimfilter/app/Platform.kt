@@ -54,12 +54,22 @@ internal class Config(private val context: Context) {
     var mainRoads: List<String>
         get() = p.getString("main_roads", null)?.split('\n')?.filter { it.isNotBlank() } ?: emptyList()
         set(v) { p.edit().putString("main_roads", v.take(60).joinToString("\n")).apply() }
+    /** An alert that contains one of these strings is always forwarded, before any Google call. */
+    var whiteList: List<String>
+        get() = p.getString("white_list", null)?.split('\n')?.filter { it.isNotBlank() } ?: emptyList()
+        set(v) { p.edit().putString("white_list", v.take(60).joinToString("\n")).apply() }
+    /** An alert that contains one of these strings is always filtered, before any Google call. */
+    var blackList: List<String>
+        get() = p.getString("black_list", null)?.split('\n')?.filter { it.isNotBlank() }
+            ?: mainRoads          // the road list he typed earlier becomes the first black list
+        set(v) { p.edit().putString("black_list", v.take(60).joinToString("\n")).apply() }
     var sound: Uri? get() = p.getString("sound", null)?.let(Uri::parse)
         set(v) { p.edit().putString("sound",v?.toString()).putLong("sound_rev",System.currentTimeMillis()).apply() }
     /** Every stored rule, so a change mid-decision can be detected. Each key must be read with the type it was written with. */
     fun rulesStamp(): List<Any?> = runCatching {
         listOf(p.getString("venue_aliases",null),p.getInt("minutes",10),p.getString("words",null),p.getString("zones",null),
-            p.getString("key_enc",null),p.getString("main_roads",null),p.getBoolean("quiet_on",false),p.getInt("quiet_start",-1),p.getInt("quiet_end",-1))
+            p.getString("key_enc",null),p.getString("main_roads",null),p.getBoolean("quiet_on",false),p.getInt("quiet_start",-1),p.getInt("quiet_end",-1),
+            p.getString("white_list",null),p.getString("black_list",null))
     }.getOrElse { emptyList() }
     val eventChannel get() = "events-" + p.getLong("sound_rev",0)
     var venueAliases: List<VenueAlias>
