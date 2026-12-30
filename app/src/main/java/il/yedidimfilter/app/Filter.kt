@@ -41,6 +41,7 @@ internal enum class Why(val label: String, val forward: Boolean = true) {
     PLACE("לא נמצאה התאמה מדויקת ויחידה לכתובת"),
     VENUE_CONFLICT("שם המקום והכתובת בהתראה אינם תואמים בוודאות"),
     STREET_NEAR("זוהה רחוב בלבד, והרחוב בטווח"), STREET_FAR("כל הרחוב רחוק מדי", false),
+    MAIN_ROAD("ציר ראשי מהרשימה, בלי מספר בית", false),
     QUIET("שעות שקט: עוברות רק מילות חירום", false),
     LOCATION("אין מיקום מדויק ועדכני"),
     NETWORK("אין חיבור לאינטרנט"), SERVICE("שגיאה בשירות המפות"), QUOTA("מכסת המפות מוצתה"),
@@ -216,10 +217,15 @@ internal object Geometry {
     }
 }
 
+/** Two road names match when they are equal after dropping the road-type word and the street prefix. */
+internal fun roadKey(s: String): String =
+    AddressParser.canon(s.trim().replace(Regex("^(?:שדרות|שדרת|דרך|כביש\\s+מהיר|כביש)\\s+"), ""))
+
 internal class Filter(private val provider: MapProvider, private val online: () -> Boolean, private val origin: (Deadline) -> Fix?,
                       private val lastGeocode: () -> GeocodeDiagnostic? = { null }) {
     fun decide(alert: Alert, words: List<String>, zones: List<Zone>, maxMinutes: Int, limit: Deadline,
-               venueAliases: List<VenueAlias> = emptyList(), quiet: Boolean = false): Decision {
+               venueAliases: List<VenueAlias> = emptyList(), quiet: Boolean = false,
+               mainRoads: List<String> = emptyList()): Decision {
         var address: String? = null
         var destination: Point? = null
         var intersection=false
@@ -237,6 +243,8 @@ internal class Filter(private val provider: MapProvider, private val online: () 
                 listOfNotNull(alias.address) else streetCandidates
             if(candidates.isEmpty()) return Decision(Why.ADDRESS)
             if(candidates.all { it.streetOnly }) {
+                // A road he listed is always filtered without a house number, so no call is needed at all.
+                if(candidates.any { c -> mainRoads.any { roadKey(it)==roadKey(c.street) } }) return Decision(Why.MAIN_ROAD, address)
                 // Without a house number only the whole street can decide, and only when every part of it is far.
                 val area=provider.streetArea(candidates,limit) ?: return Decision(Why.PLACE, address, code=lastGeocode()?.code)
                 limit.remaining()
@@ -244,11 +252,9 @@ internal class Filter(private val provider: MapProvider, private val online: () 
                 val here=origin(limit)?.takeIf { it.usable } ?: return Decision(Why.LOCATION, address)
                 limit.remaining()
                 if(!online()) return Decision(Why.NETWORK, address)
-                // A street that reaches a drawn area is kept, whatever the distance.
+                // Drive time to the closest part of the street is the only thing that decides here. A drawn
+                // area does not pull a main road in (his choice, 30 Dec: drop the touching rule).
                 val box=area.second
-                val inZone=zones.any { z -> Geometry.contains(z.vertices,box.centre) ||
-                    z.vertices.any { v -> v.lat in box.south..box.north && v.lon in box.west..box.east } }
-                if(inZone) return Decision(Why.STREET_NEAR, address)
                 val nearest=box.nearestTo(here.point)
                 // Clearly out of reach even at 120 km/h: no drive-time call is needed.
                 val lower=Geometry.distance(here.point, nearest) - here.accuracyM*2 - here.ageSec*(120_000.0/3600) - 100.0

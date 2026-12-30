@@ -259,7 +259,7 @@ class YedidimListener: NotificationListenerService() {
                 (15_000-(SystemClock.elapsedRealtime()-started)).coerceAtLeast(0),TimeUnit.MILLISECONDS)
             val zones=cfg.zones; val minutes=cfg.minutes; val aliases=cfg.venueAliases; val quiet=cfg.quietNow()
             t.task=workers.submit {
-                val outcome=makeFilter(this,cfg).decide(a,words,zones,minutes,deadline,venueAliases=aliases,quiet=quiet)
+                val outcome=makeFilter(this,cfg).decide(a,words,zones,minutes,deadline,venueAliases=aliases,quiet=quiet,mainRoads=cfg.mainRoads)
                 main.post { finish(t,outcome) }
             }
         } catch (_: RejectedExecutionException) { finish(t,Decision(Why.BUSY)) }

@@ -50,9 +50,13 @@ internal class Config(private val context: Context) {
     var words: List<String>
         get() = p.getString("words", null)?.split('\n')?.filter { it.isNotBlank() } ?: Filter.defaultWords
         set(v) { p.edit().putString("words", v.take(100).joinToString("\n")).apply() }
+    /** Roads he listed: an alert that names only one of them, with no house number, is always filtered. */
+    var mainRoads: List<String>
+        get() = p.getString("main_roads", null)?.split('\n')?.filter { it.isNotBlank() } ?: emptyList()
+        set(v) { p.edit().putString("main_roads", v.take(60).joinToString("\n")).apply() }
     var sound: Uri? get() = p.getString("sound", null)?.let(Uri::parse)
         set(v) { p.edit().putString("sound",v?.toString()).putLong("sound_rev",System.currentTimeMillis()).apply() }
-    fun rulesStamp(): List<Any?> = listOf(p.getString("venue_aliases",null),p.getInt("minutes",10),p.getString("words",null),p.getString("zones",null),p.getString("key_enc",null))
+    fun rulesStamp(): List<Any?> = listOf(p.getString("venue_aliases",null),p.getInt("minutes",10),p.getString("words",null),p.getString("zones",null),p.getString("key_enc",null),p.getString("main_roads",null),p.getString("quiet_on",null),p.getInt("quiet_start",-1),p.getInt("quiet_end",-1))
     val eventChannel get() = "events-" + p.getLong("sound_rev",0)
     var venueAliases: List<VenueAlias>
         get()=runCatching {

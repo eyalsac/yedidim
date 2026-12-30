@@ -246,6 +246,14 @@ class MainActivity: Activity() {
         add(quiet,button("משעה ${clock(cfg.quietStart)}") { pickTime(cfg.quietStart) { cfg.quietStart=it; render() } },7)
         add(quiet,button("עד ${clock(cfg.quietEnd)}") { pickTime(cfg.quietEnd) { cfg.quietEnd=it; render() } },5)
         paragraph(quiet,if(cfg.quietEnabled) "פעיל: ${clock(cfg.quietStart)} עד ${clock(cfg.quietEnd)}" else "כבוי. כל ההתראות נבדקות לפי הכללים הרגילים.",4)
+        val mainRoads=card("צירים ראשיים")
+        paragraph(mainRoads,"התראה שמציינת רק אחד הצירים האלה, בלי מספר בית, מסוננת תמיד. מילות חירום עוברות בכל מקרה, וכתובת עם מספר בית נבדקת כרגיל. הרשימה נשמרת במכשיר בלבד.")
+        val roads=field(mainRoads,"שם ציר בכל שורה",cfg.mainRoads.joinToString("\n"),multi=true)
+        add(mainRoads,button("שמור צירים") {
+            val list=roads.text.toString().split(Regex("[\n,;]+")).map(String::trim).filter(String::isNotEmpty).distinct()
+            if(list.size>60 || list.any { it.length>60 }) { roads.error="עד 60 צירים, 60 תווים לכל ציר"; return@button }
+            cfg.mainRoads=list; toast("הצירים נשמרו")
+        },7)
         val namedPlaces=card("שמות מקומות")
         paragraph(namedPlaces,"שמות חלופיים לכתובות שאתם מאשרים. הרשימה נשמרת במכשיר בלבד.")
         add(namedPlaces,button("ניהול שמות מקומות") { aliasesOpen=true; render() },7)
@@ -590,7 +598,7 @@ class MainActivity: Activity() {
                 var geocode: GeocodeDiagnostic?=null
                 val report: (GeocodeDiagnostic)->Unit={ geocode=it }
                 val testFilter=testFilterOverride?.invoke(report) ?: makeFilter(this,cfg,report)
-                val d=testFilter.decide(a,cfg.words,cfg.zones,cfg.minutes,Deadline({SystemClock.elapsedRealtime()},15_000-(SystemClock.elapsedRealtime()-stamp)),venueAliases=cfg.venueAliases,quiet=cfg.quietNow())
+                val d=testFilter.decide(a,cfg.words,cfg.zones,cfg.minutes,Deadline({SystemClock.elapsedRealtime()},15_000-(SystemClock.elapsedRealtime()-stamp)),venueAliases=cfg.venueAliases,quiet=cfg.quietNow(),mainRoads=cfg.mainRoads)
                 runOnUiThread { display(d,geocode) }
             }
             ui.postDelayed({ if(!done.get()) { task.cancel(true); display(Decision(Why.TIME)) } },15_000)

@@ -178,12 +178,39 @@ class FilterTest {
         assertEquals(Why.PLACE,decide(maps(null)).why)
         assertEquals(Why.LOCATION,Filter(maps(nearArea,420.0),{true},{null}).decide(Alert("פנצ'ר",text),emptyList(),emptyList(),10,Deadline({0})).why)
         assertEquals(Why.WORD,Filter(maps(nearArea,900.0),{true},{close}).decide(Alert("ילד לכוד",text),listOf("ילד"),emptyList(),10,Deadline({0})).why)
-        // A street that reaches a drawn area, or that is out of reach even at 120 km/h, needs no drive-time call.
+        // A drawn area no longer pulls a street-only alert in: drive time alone decides, so a main road that
+        // only touches the polygon stays out when the whole street is beyond the limit.
         val farZone=Zone("אזור רחוק",listOf(Point(2.99,2.99),Point(2.99,3.01),Point(3.01,3.01),Point(3.01,2.99)))
         val zoneMaps=maps(farArea,900.0)
-        assertEquals(Why.STREET_NEAR,decide(zoneMaps,listOf(farZone)).why); assertEquals(listOf("street"),zoneMaps.calls)
+        assertEquals(Why.STREET_FAR,decide(zoneMaps,listOf(farZone)).why); assertEquals(listOf("street","route"),zoneMaps.calls)
+        val zoneNearMaps=maps(farArea,420.0)
+        assertEquals(Why.STREET_NEAR,decide(zoneNearMaps,listOf(farZone)).why); assertEquals(listOf("street","route"),zoneNearMaps.calls)
         val airMaps=maps(farArea,900.0)
         assertEquals(Why.STREET_FAR,decide(airMaps).why); assertEquals(listOf("street"),airMaps.calls)
+    }
+    @Test fun aListedMainRoadWithoutANumberIsAlwaysFilteredAndUrgentWordsStillPass() {
+        val text="בדרך הדוגמה, עיר בדיקה, ישראל"
+        val area=StreetArea(there,1.80,1.76,2.24,2.20)
+        fun streetMaps()=object: MapProvider {
+            val calls=mutableListOf<String>()
+            override fun locate(candidates:List<Candidate>,limit:Deadline):Pair<Candidate,Point>?=error("no house number expected")
+            override fun drivingSeconds(from:Point,to:Point,limit:Deadline):Double? { calls+="route"; return 300.0 }
+            override fun streetArea(candidates:List<Candidate>,limit:Deadline):Pair<Candidate,StreetArea>? { calls+="street"; return candidates.first() to area }
+        }
+        fun decide(m: MapProvider,text: String,words: List<String> = emptyList(),roads: List<String>)=
+            Filter(m,{true},{close}).decide(Alert("פנצ'ר",text),words,emptyList(),10,Deadline({0}),mainRoads=roads)
+        val m=streetMaps()
+        val filtered=decide(m,text,roads=listOf("הדוגמה"))
+        assertEquals(Why.MAIN_ROAD,filtered.why); assertFalse(filtered.forward); assertTrue(m.calls.isEmpty())
+        // The road-type word and the street prefix do not matter.
+        assertEquals(Why.MAIN_ROAD,decide(streetMaps(),text,roads=listOf("רחוב הדוגמה")).why)
+        assertEquals(Why.MAIN_ROAD,decide(streetMaps(),text,roads=listOf("דרך הדוגמה")).why)
+        // A different road, an urgent word and a house number on the same road are unaffected.
+        assertEquals(Why.STREET_NEAR,decide(streetMaps(),text,roads=listOf("רחוב אחר")).why)
+        assertEquals(Why.WORD,decide(streetMaps(),text,words=listOf("ילד"),roads=listOf("הדוגמה")).why)
+        assertEquals(Why.NEAR,decide(Maps(there),"בדרך הדוגמה 8, עיר בדיקה, ישראל",roads=listOf("הדוגמה")).why)
+        // No list at all keeps the old behaviour.
+        assertEquals(Why.STREET_NEAR,decide(streetMaps(),text,roads=emptyList()).why)
     }
     @Test fun quietHoursPassOnlyUrgentWordsAndSkipTheProvider() {
         assertTrue(quietAt(true,23*60,6*60+30,2*60)); assertTrue(quietAt(true,23*60,6*60+30,23*60))

@@ -42,7 +42,7 @@ class AndroidSmokeTest {
         visit(activity,"log","ייצא עותק JSON")
         var ready=false
         repeat(25) {
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            pump()
             ready=ready || all(activity.findViewById(android.R.id.content)).filterIsInstance<TextView>().any { it.text.contains("דוגמה סינתטית") }
             if(!ready) Thread.sleep(25)
         }
@@ -94,6 +94,16 @@ class AndroidSmokeTest {
         assertTrue(all(a.findViewById(android.R.id.content)).filterIsInstance<Button>().any { it.text=="עד 06:30" })
         snapshot(a,"settings-quiet")
     }
+    @Test fun mainRoadsAreStoredOnTheDeviceAndStartEmpty() {
+        val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","settings")).setup().get()
+        val cfg=il.yedidimfilter.app.Config(a)
+        assertTrue(cfg.mainRoads.isEmpty())
+        cfg.mainRoads=listOf("ציר א׳","ציר ב׳")
+        assertEquals(listOf("ציר א׳","ציר ב׳"),il.yedidimfilter.app.Config(a).mainRoads)
+        assertTrue(all(a.findViewById(android.R.id.content)).filterIsInstance<TextView>().any { it.text.contains("צירים ראשיים") })
+        assertTrue(all(a.findViewById(android.R.id.content)).filterIsInstance<Button>().any { it.text=="שמור צירים" })
+        snapshot(a,"settings-roads",scrollToBottom=true)
+    }
     @Test fun testEditorRunsUrgentPathWithoutSendingANotification() {
         val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","test")).setup().get()
         val root=a.findViewById<View>(android.R.id.content)
@@ -102,7 +112,7 @@ class AndroidSmokeTest {
         all(root).filterIsInstance<Button>().first { it.text=="בדוק" }.performClick()
         var seen=false
         repeat(25) {
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            pump()
             seen=seen || all(root).filterIsInstance<TextView>().any { it.text.contains("מילת חירום") }
             if(!seen) Thread.sleep(25)
         }
@@ -198,10 +208,18 @@ class AndroidSmokeTest {
     private fun click(a: MainActivity,title: String) {
         all(a.findViewById(android.R.id.content)).filterIsInstance<Button>().first { it.text==title }.performClick()
     }
+    // An unbounded Looper.idle() can park forever in the paused message queue (vsync); run a bounded number of tasks.
+    private fun pump(tasks: Int=50) {
+        val looper=Shadows.shadowOf(Looper.getMainLooper())
+        repeat(tasks) {
+            if(looper.nextScheduledTaskTime.isZero) return
+            looper.runOneTask()
+        }
+    }
     private fun visit(a: MainActivity,page: String, marker: String) {
         val tab=mapOf("home" to "ראשי","settings" to "הגדרות","zones" to "אזורים","log" to "יומן","test" to "בדיקה").getValue(page)
         click(a,tab)
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        pump()
         val view=a.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
         assertTrue(all(view).filterIsInstance<TextView>().any { it.text.toString().contains(marker) })
         snapshot(a,page)
