@@ -53,15 +53,11 @@ internal class Deadline(private val clock: () -> Long, span: Long = 15_000) {
 internal object AddressParser {
     private val marks = Regex("[\\p{M}\\p{Cf}]")
     private val validName = Regex("[\\p{L}][\\p{L}0-9 .'׳״\"’–-]{0,64}")
-    // A single named venue with a parenthetical alias can precede the full street address.
-    // No digits or commas in the venue: it must not be another possible numbered address.
-    private val venueWithAlias=Regex("""^[\p{L}][\p{L} .'׳״"’–-]{0,89}\s*\([\p{L}][\p{L} .'׳״"’–-]{0,64}\)$""")
     private val streetNo = Regex("^(.+?)\\s+([0-9]{1,5}[א-תA-Za-z]?(?:[/–-][0-9]{1,5})?)$")
     private val separator = Regex("(?:^|[\\n:;.!?]|\\s[|–—]\\s)\\s*")
     // Consecutive short dotted initials are part of the street, not sentence breaks.
     private val dotted = Regex("""(?<![\p{L}\p{N}.])(?:\p{L}{1,2}\.){2,}(?=\s|$)""")
     private val postal = Regex("[0-9]{7}")
-    private val plainVenue = Regex("""[\p{L}][\p{L} .'׳״"’–-]{0,75}""")
     private val innerStreetAlias = Regex("""^([\p{L}][\p{L} .'׳״"’–-]{0,39})\s+\(([\p{L}][\p{L}'׳״"’–-]{0,29})\)\s+([\p{L}][\p{L} .'׳״"’–-]{0,39})$""")
     private val crossingLead = Regex("""^(?:בצומת|צומת|ברחוב|רחוב)\s+""")
     private val roadName = Regex("""[\p{L}][\p{L} .'׳״"’–-]{0,64}""")
@@ -97,23 +93,36 @@ internal object AddressParser {
             slot.takeUnless { hasPostal && numberedSlot(it)==null }
         }.toList()
     }
-    fun numbered(part: String,city: String): Candidate? {
-        if(!validName.matches(city) || part.any { it=='\r' || it=='\n' }) return null
-        val item=streetNo.matchEntire(intro.replaceFirst(part.trim(),"")) ?: return null
+    private val oneWord = Regex("""[\p{L}'׳]{2,12}""")
+    /**
+     * A street written with an alternate name in parentheses offers two forms of the same address.
+     * Both are offered as candidates; each still has to pass the identical strict verification.
+     */
+    private fun streetForms(part: String,city: String): List<Candidate> {
+        if(!validName.matches(city) || part.any { it=='\r' || it=='\n' }) return emptyList()
+        val item=streetNo.matchEntire(intro.replaceFirst(part.trim(),"")) ?: return emptyList()
         val rawStreet=item.groupValues[1].trim()
         val alt=innerStreetAlias.matchEntire(rawStreet)
-        val street=if(alt==null) rawStreet else "${alt.groupValues[1].trim()} ${alt.groupValues[3]}"
-        if(!validName.matches(street) || street.split(Regex("\\s+")).size>6) return null
-        return Candidate(street,item.groupValues[2],city)
+        val reduced=if(alt==null) rawStreet else "${alt.groupValues[1].trim()} ${alt.groupValues[3].trim()}"
+        val full=alt?.takeIf { oneWord.matches(it.groupValues[2].trim()) }
+            ?.let { "${it.groupValues[1].trim()} ${it.groupValues[2].trim()} ${it.groupValues[3].trim()}" }
+        fun form(street: String): Candidate? = street
+            .takeIf { validName.matches(it) && it.split(Regex("\\s+")).size<=6 }
+            ?.let { Candidate(it,item.groupValues[2],city) }
+        return listOfNotNull(form(reduced),full?.let(::form)).distinct()
     }
-    private fun numberedSlot(slot: AddressSlot): Candidate? {
+    fun numbered(part: String,city: String): Candidate? = streetForms(part,city).firstOrNull()
+    private fun numberedVariants(slot: AddressSlot): List<Candidate> {
         val (leading,city,_)=slot
-        val prefix=leading.substringBefore(',').trim(); val after=leading.substringAfter(',',"").trim()
-        // A venue or campus name may precede the street without parentheses; the numbered part must still be complete.
-        val venuePrefixed=leading.count { it==',' }==1 && after.isNotEmpty() && after.count { it==',' }==0 &&
-            (venueWithAlias.matches(prefix) || plainVenue.matches(prefix))
-        return numbered(if(venuePrefixed) after else leading,city)
+        val parts=leading.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val parsed=parts.map { it to streetForms(it,city) }
+        val numbered=parsed.filter { it.second.isNotEmpty() }
+        // Exactly one field may carry the house number. A venue or campus name before it is fine, but any other
+        // field with a number keeps the address unresolved instead of silently choosing between addresses.
+        if(numbered.size!=1 || parsed.any { it.second.isEmpty() && it.first.any(Char::isDigit) }) return emptyList()
+        return numbered.single().second
     }
+    private fun numberedSlot(slot: AddressSlot): Candidate? = numberedVariants(slot).firstOrNull()
     private fun crossing(slot: AddressSlot): Candidate? {
         val pair=slot.leading.split('/')
         if(slot.postalSuffix || pair.size!=2) return null
@@ -131,9 +140,12 @@ internal object AddressParser {
         val slots=slots(raw).distinct()
         val crossings=slots.mapNotNull(::crossing)
         if(crossings.isNotEmpty()) return if(slots.size==1) crossings else emptyList()
-        val found=slots.mapNotNull(::numberedSlot).distinct().singleOrNull() ?: return emptyList()
-        val unprefixed=locativeStreet(found.street)
-        return if(unprefixed==null) listOf(found) else listOf(found.copy(street=unprefixed),found)
+        val perSlot=slots.map(::numberedVariants)
+        val found=perSlot.mapNotNull { it.firstOrNull() }.distinct().singleOrNull() ?: return emptyList()
+        return perSlot.filter { it.firstOrNull()==found }.flatten().distinct().flatMap { c ->
+            val unprefixed=locativeStreet(c.street)
+            if(unprefixed==null) listOf(c) else listOf(c.copy(street=unprefixed),c)
+        }.distinct()
     }
 
 }
@@ -197,17 +209,18 @@ internal class Filter(private val provider: MapProvider, private val online: () 
             address = match.first.display
             destination = match.second
             intersection = match.first.crossStreet!=null
-            zones.firstOrNull { Geometry.contains(it.vertices, destination) }?.let { return Decision(Why.ZONE, address, destination, detail=it.name, intersection=intersection) }
-            val here = origin(limit)?.takeIf { it.usable } ?: return Decision(Why.LOCATION, address, destination, intersection=intersection)
+            val approxCode = if(lastGeocode()?.status==GeocodeStatus.INTERPOLATED) GeocodeDiagnostic(GeocodeStatus.INTERPOLATED).code else null
+            zones.firstOrNull { Geometry.contains(it.vertices, destination) }?.let { return Decision(Why.ZONE, address, destination, detail=it.name, intersection=intersection, code=approxCode) }
+            val here = origin(limit)?.takeIf { it.usable } ?: return Decision(Why.LOCATION, address, destination, intersection=intersection, code=approxCode)
             limit.remaining()
-            if (!online()) return Decision(Why.NETWORK, address, destination, intersection=intersection)
+            if (!online()) return Decision(Why.NETWORK, address, destination, intersection=intersection, code=approxCode)
             // Allow for source accuracy, a 30-second-old fix and street-entrance uncertainty before any straight-line reject.
             val lower = Geometry.distance(here.point, destination) - here.accuracyM * 2 - here.ageSec * (120_000.0 / 3600) - 100.0
-            if (lower > maxMinutes * 2_000.0) return Decision(Why.AIR, address, destination, intersection=intersection)
+            if (lower > maxMinutes * 2_000.0) return Decision(Why.AIR, address, destination, intersection=intersection, code=approxCode)
             val seconds = provider.drivingSeconds(here.point, destination, limit)
             limit.remaining()
-            if (seconds == null || !seconds.isFinite() || seconds < 0) return Decision(Why.ROUTE, address, destination, intersection=intersection)
-            return Decision(if (seconds <= maxMinutes * 60.0) Why.NEAR else Why.FAR, address, destination, seconds, intersection=intersection)
+            if (seconds == null || !seconds.isFinite() || seconds < 0) return Decision(Why.ROUTE, address, destination, intersection=intersection, code=approxCode)
+            return Decision(if (seconds <= maxMinutes * 60.0) Why.NEAR else Why.FAR, address, destination, seconds, intersection=intersection, code=approxCode)
         } catch (e: GeoFailure) { return Decision(e.why, address, destination, intersection=intersection) }
           catch (_: Exception) { return Decision(Why.ERROR, address, destination, intersection=intersection) }
     }

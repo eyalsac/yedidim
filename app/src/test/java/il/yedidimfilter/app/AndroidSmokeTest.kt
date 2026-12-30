@@ -105,7 +105,7 @@ class AndroidSmokeTest {
         val canned=listOf(GeocodeDiagnostic(GeocodeStatus.ZERO) to "geocode-no-result",
             GeocodeDiagnostic(GeocodeStatus.COMPONENT,listOf(GeocodeIssue(GeocodeField.CITY,true))) to "geocode-component",
             GeocodeDiagnostic(GeocodeStatus.MULTIPLE) to "geocode-ambiguous",
-            GeocodeDiagnostic(GeocodeStatus.PRECISION) to "geocode-precision")
+            GeocodeDiagnostic(GeocodeStatus.INTERPOLATED) to "geocode-interpolated")
         for((status,shot) in canned) {
             a.testFilterOverride={ report -> Filter(object: MapProvider {
                 override fun locate(candidates:List<Candidate>,limit:Deadline):Pair<Candidate,Point>? { report(status); return null }
@@ -139,7 +139,7 @@ class AndroidSmokeTest {
         assertNull(GoogleMaps.exact(fixture,source.copy(number="11")))
         assertNull(GoogleMaps.exact(fixture,source.copy(city="יישוב אחר")))
         fixture.put("partial_match",true); assertNull(GoogleMaps.exact(fixture,source))
-        fixture.put("partial_match",false); geom.put("location_type","RANGE_INTERPOLATED"); assertNull(GoogleMaps.exact(fixture,source))
+        fixture.put("partial_match",false); geom.put("location_type","RANGE_INTERPOLATED"); assertEquals(Point(1.77,2.22),GoogleMaps.exact(fixture,source))
         geom.put("location_type","APPROXIMATE"); assertNull(GoogleMaps.exact(fixture,source))
     }
     @Test fun journalKeepsLocalGeocodedPointButExcludesItAndEtaFromExport() {

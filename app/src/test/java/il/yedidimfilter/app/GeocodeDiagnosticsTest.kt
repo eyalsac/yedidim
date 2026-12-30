@@ -39,7 +39,6 @@ class GeocodeDiagnosticsTest {
             JSONObject().put("status","ZERO_RESULTS") to GeocodeStatus.ZERO,
             ok() to GeocodeStatus.EMPTY,
             ok(fixture(partial=true)) to GeocodeStatus.PARTIAL,
-            ok(fixture(kind="RANGE_INTERPOLATED")) to GeocodeStatus.PRECISION,
             ok(fixture(kind="APPROXIMATE")) to GeocodeStatus.NOT_ROOFTOP,
             ok(fixture(city="עיר אחרת")) to GeocodeStatus.COMPONENT,
             ok(fixture(number="25א")) to GeocodeStatus.COMPONENT,
@@ -117,26 +116,29 @@ class GeocodeDiagnosticsTest {
         assertEquals(GeocodeStatus.MULTIPLE,GoogleMaps.response(ok(cross(),cross(lat=31.001)),c).status)
         assertEquals(GeocodeStatus.MULTIPLE,GoogleMaps.response(ok(cross(),cross(placeId="different")),c).status)
     }
-    @Test fun matchingComponentsAtALooserPrecisionAreReportedButNeverUsedForADecision() {
+    @Test fun interpolatedStreetPositionDecidesOnlyWithExactComponentsAndIsMarked() {
         val check=GoogleMaps.response(ok(fixture(kind="RANGE_INTERPOLATED")),c)
-        assertEquals(GeocodeCheck(GeocodeStatus.PRECISION),check)
-        assertEquals("פרטים תואמים, דיוק לא מתקבל",check.diagnostic.code)
-        assertNull(GoogleMaps.exact(fixture(kind="RANGE_INTERPOLATED"),c))
-        assertEquals(GeocodeStatus.COMPONENT,GoogleMaps.response(ok(fixture(kind="RANGE_INTERPOLATED",number="25א")),c).status)
-        assertEquals(GeocodeStatus.PARTIAL,GoogleMaps.response(ok(fixture(kind="RANGE_INTERPOLATED",partial=true)),c).status)
+        assertEquals(GeocodeCheck(GeocodeStatus.INTERPOLATED,p),check)
+        assertEquals("מיקום מקורב לאורך הרחוב",check.diagnostic.code)
+        assertEquals(p,GoogleMaps.exact(fixture(kind="RANGE_INTERPOLATED"),c))
+        // Anything looser, mismatched or ambiguous still fails open.
         assertEquals(GeocodeStatus.NOT_ROOFTOP,GoogleMaps.response(ok(fixture(kind="APPROXIMATE")),c).status)
-        // A rooftop result is still the only accepted point, and it wins next to a looser match.
+        assertNull(GoogleMaps.exact(fixture(kind="APPROXIMATE"),c))
+        assertEquals(GeocodeStatus.COMPONENT,GoogleMaps.response(ok(fixture(kind="RANGE_INTERPOLATED",number="25א")),c).status)
+        assertEquals(GeocodeStatus.COMPONENT,GoogleMaps.response(ok(fixture(kind="RANGE_INTERPOLATED",city="עיר אחרת")),c).status)
+        assertEquals(GeocodeStatus.PARTIAL,GoogleMaps.response(ok(fixture(kind="RANGE_INTERPOLATED",partial=true)),c).status)
+        assertNull(GoogleMaps.response(ok(fixture(kind="RANGE_INTERPOLATED").apply { remove("address_components") }),c).point)
+        assertEquals(GeocodeStatus.MULTIPLE,GoogleMaps.response(ok(fixture(kind="RANGE_INTERPOLATED"),fixture(kind="RANGE_INTERPOLATED",lat=31.002)),c).status)
+        // A building-precision result always wins over an interpolated one.
         assertEquals(GeocodeCheck(GeocodeStatus.EXACT,p),GoogleMaps.response(ok(fixture(kind="RANGE_INTERPOLATED"),fixture()),c))
-        assertEquals(GeocodeStatus.MULTIPLE,GoogleMaps.response(ok(fixture(),fixture(lat=31.002)),c).status)
         val maps=object: MapProvider {
             override fun locate(candidates:List<Candidate>,limit:Deadline)=
                 GoogleMaps.response(ok(fixture(kind="RANGE_INTERPOLATED")),candidates.first()).point?.let { candidates.first() to it }
-            override fun drivingSeconds(from:Point,to:Point,limit:Deadline):Double?=error("must not calculate a route")
+            override fun drivingSeconds(from:Point,to:Point,limit:Deadline)=420.0
         }
         val d=Filter(maps,{true},{Fix(Point(31.001,34.001),5.0,0.0)},{ check.diagnostic })
             .decide(Alert("פנצ׳ר",full),emptyList(),emptyList(),10,Deadline({0}))
-        assertEquals(Why.PLACE,d.why); assertTrue(d.forward); assertNull(d.destination); assertNull(d.seconds)
-        assertEquals("פרטים תואמים, דיוק לא מתקבל",d.code)
+        assertEquals(Why.NEAR,d.why); assertEquals(420.0,d.seconds); assertEquals("מיקום מקורב לאורך הרחוב",d.code)
     }
     @Test fun providerDenialRemainsAKeyFailureAndNeverProvidesEta() {
         for(code in listOf(401,403)) assertEquals(Why.KEY,assertThrows(GeoFailure::class.java) { GoogleMaps.requireOkHttp(code) }.why)

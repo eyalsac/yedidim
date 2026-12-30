@@ -37,12 +37,13 @@ class FilterTest {
         val withVenue="במרכז הדוגמה (אולם הבדיקה), שדרת הדוגמה 25, עיר בדיקה, ישראל. פרטים סינתטיים"
         assertEquals(listOf(destination),AddressParser.parse(withVenue))
         for(input in listOf(
-            "במרכז הדוגמה (אולם הבדיקה, שדרת הדוגמה 25, עיר בדיקה, ישראל",
             "שדרת הבדיקה 27 (אולם הבדיקה), שדרת הדוגמה 25, עיר בדיקה, ישראל",
             "במרכז הדוגמה (אולם הבדיקה), שדרת הדוגמה, עיר בדיקה, ישראל",
-            "במרכז הדוגמה (אולם הבדיקה), חצר הבדיקה, שדרת הדוגמה 25, עיר בדיקה, ישראל",
             "$withVenue. שדרת הדוגמה 27, עיר בדיקה, ישראל"
         )) assertTrue(input,AddressParser.parse(input).isEmpty())
+        // One numbered field among venue or description fields is still a single address.
+        assertEquals(listOf(destination),AddressParser.parse("במרכז הדוגמה (אולם הבדיקה, שדרת הדוגמה 25, עיר בדיקה, ישראל"))
+        assertEquals(listOf(destination),AddressParser.parse("במרכז הדוגמה (אולם הבדיקה), חצר הבדיקה, שדרת הדוגמה 25, עיר בדיקה, ישראל"))
         val maps=Maps(there)
         val filter=Filter(maps,{true},{close})
         assertEquals(Why.NEAR,filter.decide(Alert("שינוע",withVenue),emptyList(),emptyList(),10,Deadline({0})).why)
@@ -57,13 +58,27 @@ class FilterTest {
         assertEquals(address,AddressParser.parse("א.ב. דוגמה 25, עיר בדיקה, ישראל. מלל").single())
         assertEquals(address,AddressParser.parse("מלל קודם. א.ב. דוגמה 25, עיר בדיקה, ישראל").single())
         val embedded=Candidate("ניסוי דוגמה","25","עיר בדיקה")
-        assertEquals(embedded,AddressParser.parse("ניסוי (חלופי) דוגמה 25, עיר בדיקה, ישראל").single())
-        assertEquals(embedded,AddressParser.parse("מתחם בדיקה, ניסוי (חלופי) דוגמה 25, עיר בדיקה, 9876543, ישראל").single())
-        assertEquals(embedded,AddressParser.parse("ניסוי דוגמה 25, עיר בדיקה, 9876543, ישראל").single())
+        // The parenthetical alternate name is offered as a second form of the same address, never as another address.
+        val withAlternate=listOf(embedded,Candidate("ניסוי חלופי דוגמה","25","עיר בדיקה"))
+        assertEquals(withAlternate,AddressParser.parse("ניסוי (חלופי) דוגמה 25, עיר בדיקה, ישראל"))
+        assertEquals(withAlternate,AddressParser.parse("מתחם בדיקה, ניסוי (חלופי) דוגמה 25, עיר בדיקה, 9876543, ישראל"))
+        assertEquals(listOf(embedded),AddressParser.parse("ניסוי דוגמה 25, עיר בדיקה, 9876543, ישראל"))
         for(raw in listOf("ניסוי דוגמה, עיר בדיקה, 9876543, ישראל", "ניסוי (חלופי 9) דוגמה 25, עיר בדיקה, ישראל",
             "ניסוי (חלופי) (עוד) דוגמה 25, עיר בדיקה, ישראל", "ניסוי (ליד הכניסה) דוגמה 25, עיר בדיקה, ישראל",
             "ניסוי דוגמה 25, עיר בדיקה, 98765, ישראל",
             "ניסוי דוגמה 25, עיר בדיקה, 9876543, עיר אחרת, ישראל")) {
+            assertTrue(raw,AddressParser.parse(raw).isEmpty())
+        }
+    }
+    @Test fun oneNumberedFieldAmongVenueAndDescriptionFieldsIsStillOneAddress() {
+        val destination=Candidate("שדרת הדוגמה","8","עיר בדיקה")
+        assertEquals(listOf(destination),AddressParser.parse("במקום הדוגמה - סניף בדיקה, עיר בדיקה (כשר), שדרת הדוגמה 8, עיר בדיקה, 9876543, ישראל"))
+        assertEquals(listOf(destination),AddressParser.parse("במקום הדוגמה, שדרת הדוגמה 8, עיר בדיקה, ישראל"))
+        // Two numbered fields, or any other field with a number, stay unresolved.
+        for(raw in listOf(
+            "בבית הספר הדוגמה, שדרת הדוגמה 8, מגרש חניה (בתשלום, חצר הבדיקה 4, עיר בדיקה, 96228, ישראל",
+            "במקום הדוגמה (סניף 230), שדרת הדוגמה 8, עיר בדיקה, ישראל",
+            "שדרת הדוגמה 8, קומה 3, עיר בדיקה, ישראל")) {
             assertTrue(raw,AddressParser.parse(raw).isEmpty())
         }
     }
@@ -106,10 +121,22 @@ class FilterTest {
             AddressParser.parse("במרכז הדוגמה, שדרת הדוגמה 25, עיר בדיקה, ישראל"))
         for(raw in listOf(
             "במרכז הדוגמה, עיר בדיקה, ישראל",
-            "במרכז הדוגמה, חצר הבדיקה, שדרת הדוגמה 25, עיר בדיקה, ישראל",
             "שדרת הבדיקה 27, שדרת הדוגמה 25, עיר בדיקה, ישראל",
             "במרכז הדוגמה, שדרת הדוגמה, עיר בדיקה, ישראל",
             "במרכז הדוגמה, שדרת הדוגמה 25, עיר בדיקה")) assertTrue(raw,AddressParser.parse(raw).isEmpty())
+    }
+    @Test fun interpolatedStreetPositionCanDecideAndIsMarkedInTheJournal() {
+        val approx=GeocodeDiagnostic(GeocodeStatus.INTERPOLATED)
+        val near=Filter(Maps(there,420.0),{true},{close},{ approx }).decide(input,emptyList(),emptyList(),10,Deadline({0}))
+        assertEquals(Why.NEAR,near.why); assertEquals("מיקום מקורב לאורך הרחוב",near.code)
+        val far=Filter(Maps(there,900.0),{true},{close},{ approx }).decide(input,emptyList(),emptyList(),10,Deadline({0}))
+        assertEquals(Why.FAR,far.why); assertFalse(far.forward); assertEquals("מיקום מקורב לאורך הרחוב",far.code)
+        val zone=Filter(Maps(there,900.0),{true},{error("zone hit needs no location")},{ approx })
+            .decide(input,emptyList(),listOf(Zone("בית",square)),10,Deadline({0}))
+        assertEquals(Why.ZONE,zone.why); assertEquals("מיקום מקורב לאורך הרחוב",zone.code)
+        val exact=Filter(Maps(there,420.0),{true},{close},{ GeocodeDiagnostic(GeocodeStatus.EXACT) })
+            .decide(input,emptyList(),emptyList(),10,Deadline({0}))
+        assertEquals(Why.NEAR,exact.why); assertNull(exact.code)
     }
     @Test fun placeDecisionReportsOnlyTheGeocodeCategoryNeverTheAddress() {
         val diag=GeocodeDiagnostic(GeocodeStatus.COMPONENT,listOf(GeocodeIssue(GeocodeField.NUMBER,false)))
