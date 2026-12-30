@@ -138,6 +138,35 @@ internal class Config(private val context: Context) {
     companion object { private val vaultLock=Any(); private val quotaLock=Any() }
 }
 
+/** A tiny local record of what the notification listener actually saw, so silence can be explained. */
+internal object Watch {
+    private fun p(ctx: Context)=ctx.getSharedPreferences("watch",Context.MODE_PRIVATE)
+    fun connected(ctx: Context) { p(ctx).edit().putLong("connected_at",System.currentTimeMillis()).apply() }
+    /** Called for every notification the listener is handed, before any filtering. */
+    fun note(ctx: Context,pkg: String,source: String) {
+        val now=System.currentTimeMillis(); val prefs=p(ctx)
+        val edits=prefs.edit()
+        if(pkg!=prefs.getString("pkg","") || now-prefs.getLong("at",0)>20_000) edits.putString("pkg",pkg).putLong("at",now)
+        edits.putInt("total",prefs.getInt("total",0)+1)
+        if(pkg.isNotBlank() && pkg==source) edits.putInt("matched",prefs.getInt("matched",0)+1).putLong("matched_at",now)
+        val known=prefs.getString("packages","").orEmpty().lines().filter { it.isNotBlank() }.mapNotNull { line ->
+            val f=line.split('|'); if(f.size<3) null else Triple(f[0],f[1].toIntOrNull() ?: 0,f[2].toLongOrNull() ?: 0)
+        }.toMutableList()
+        val i=known.indexOfFirst { it.first==pkg }
+        if(i>=0) known[i]=Triple(pkg,known[i].second+1,now) else known.add(Triple(pkg,1,now))
+        edits.putString("packages",known.sortedByDescending { it.third }.take(5).joinToString("\n") { "${it.first}|${it.second}|${it.third}" })
+        edits.apply()
+    }
+    data class Seen(val pkg: String,val count: Int,val at: Long)
+    fun total(ctx: Context)=p(ctx).getInt("total",0)
+    fun matched(ctx: Context)=p(ctx).getInt("matched",0)
+    fun connectedAt(ctx: Context)=p(ctx).getLong("connected_at",0)
+    fun recent(ctx: Context): List<Seen> = p(ctx).getString("packages","").orEmpty().lines().filter { it.isNotBlank() }.mapNotNull { line ->
+        val f=line.split('|'); if(f.size<3) null else Seen(f[0],f[1].toIntOrNull() ?: 0,f[2].toLongOrNull() ?: 0)
+    }
+    fun clear(ctx: Context) { p(ctx).edit().clear().apply() }
+}
+
 internal object AndroidState {
     val io=Executors.newFixedThreadPool(4)
     fun listener(ctx: Context)=ComponentName(ctx,YedidimListener::class.java)

@@ -193,7 +193,7 @@ class YedidimListener: NotificationListenerService() {
         var lock: PowerManager.WakeLock?=null
     }
     override fun onListenerConnected() {
-        connected=true; main.removeCallbacks(disconnection); Health.schedule(this); Health.check(this)
+        connected=true; Watch.connected(this); main.removeCallbacks(disconnection); Health.schedule(this); Health.check(this)
         // Recover fresh notifications only, never a backlog of old calls after an outage.
         runCatching { activeNotifications }.getOrNull()?.filter { System.currentTimeMillis()-it.postTime in 0..120_000 }?.forEach(::onNotificationPosted)
     }
@@ -229,6 +229,7 @@ class YedidimListener: NotificationListenerService() {
         return Alert(title,text)
     }
     override fun onNotificationPosted(s: StatusBarNotification) {
+        runCatching { Watch.note(this,s.packageName,cfg.pkg) }
         if(!cfg.enabled || cfg.pkg.isEmpty() || s.packageName!=cfg.pkg || s.packageName==packageName) return
         // Android group summaries are envelopes, not the individual event. Forward if this is the only event-like notification.
         if((s.notification.flags and Notification.FLAG_GROUP_SUMMARY)!=0 && runCatching { activeNotifications.any {

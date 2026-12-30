@@ -75,6 +75,10 @@ class MainActivity: Activity() {
     override fun onSaveInstanceState(s: Bundle) { s.putString("page",page); zoneEdit?.let { s.putInt("zoneEdit",it) }; super.onSaveInstanceState(s) }
     override fun onResume() {
         super.onResume(); Sounds.channels(this); Health.check(this,false)
+        // After an update Android often keeps the grant but leaves the listener unbound; ask for a rebind.
+        if(AndroidState.listening(this) && !YedidimListener.connected) runCatching {
+            android.service.notification.NotificationListenerService.requestRebind(AndroidState.listener(this))
+        }
         if(page=="home") render()
     }
     private fun show(which: String) { if(page!=which) { zoneEdit=null; livePage=false }; aliasesOpen=false; page=which; render() }
@@ -171,6 +175,16 @@ class MainActivity: Activity() {
     private fun home() {
         val awake=AndroidState.listening(this) && YedidimListener.connected
         header("מסנן ידידים", if(!cfg.enabled) "מושהה · התראות המקור אינן משתנות" else if(cfg.trial) "מצב ניסיון · שום התראה לא נמחקת" else "סינון פעיל · רק כשיש ודאות")
+        val watch=card("אבחון קריאה")
+        paragraph(watch,"כמה התראות המסנן קיבל מהמכשיר, ומי שלח אותן. זה מה שמפריד בין האזנה שלא עובדת לבין התראה שמגיעה מיישום אחר.",6)
+        val connectedAt=Watch.connectedAt(this)
+        paragraph(watch,if(connectedAt>0) "המאזין התחבר לאחרונה: ${stamp(connectedAt)}" else "המאזין לא דיווח חיבור מאז ההתקנה.",3)
+        paragraph(watch,"התקבלו ${Watch.total(this)} · מהיישום שנבחר ${Watch.matched(this)}",3)
+        val recent=Watch.recent(this)
+        if(recent.isEmpty()) paragraph(watch,"עוד לא התקבלה אף התראה.",3)
+        recent.forEach { seen -> paragraph(watch,"${appLabel(seen.pkg)} · ${seen.count} · ${stamp(seen.at)}",2) }
+        if(recent.isNotEmpty() && Watch.matched(this)==0) paragraph(watch,"אף התראה לא הגיעה מהיישום שנבחר. בדוק בהגדרות שהמקור הוא האפליקציה שמתריעה.",3)
+        add(watch,button("אפס מונה אבחון") { Watch.clear(this); render() },7)
         val controls=card("הפעלה")
         toggle(controls,"המסנן פעיל",cfg.enabled,"כשהמסנן כבוי, הוא לא משנה התראות.") { v,on ->
             if(on && cfg.pkg.isBlank()) { v.isChecked=false; toast("בחר קודם את יישום ידידים בהגדרות"); show("settings") }
@@ -209,6 +223,8 @@ class MainActivity: Activity() {
         check("מפתח מפות", "בלי מפתח תקין, לא יוסרו התראות בגלל כשל במפות. שמירת מפתח אינה בדיקת התחברות.",cfg.key()!=null,"הגדרת מפתח") { show("settings") }
         paragraph(checks,"בדיקות רקע עשויות להתעכב. אם המכשיר כבה, האפליקציה נעצרת בכפייה או התראות המסנן חסומות, הוא לא יכול להתריע.",15)
     }
+    private fun stamp(ms: Long)=java.text.SimpleDateFormat("dd/MM HH:mm:ss",java.util.Locale.ROOT).format(java.util.Date(ms))
+    private fun appLabel(pkg: String)=runCatching { packageManager.getApplicationInfo(pkg,0).loadLabel(packageManager).toString() }.getOrDefault(pkg)
     private fun sourceLabel(): String=if(cfg.pkg.isBlank()) "לא נבחר יישום" else runCatching { packageManager.getApplicationInfo(cfg.pkg,0).loadLabel(packageManager).toString() }.getOrDefault(cfg.pkg)
     private fun chooseSource(result: TextView) {
         val base=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)

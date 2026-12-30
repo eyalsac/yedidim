@@ -103,6 +103,17 @@ class AndroidSmokeTest {
         assertTrue(all(a.findViewById(android.R.id.content)).filterIsInstance<Button>().any { it.text=="שמור צירים" })
         snapshot(a,"settings-roads",scrollToBottom=true)
     }
+    @Test fun theListenerWatchCountsWhatActuallyArrived() {
+        val a=Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        Watch.clear(a)
+        Watch.note(a,"com.example.other","il.yedidimfilter.app")
+        Watch.note(a,"com.example.other","il.yedidimfilter.app")
+        Watch.note(a,"il.yedidimfilter.app","il.yedidimfilter.app")
+        assertEquals(3,Watch.total(a)); assertEquals(1,Watch.matched(a))
+        assertTrue(Watch.recent(a).any { it.pkg=="com.example.other" && it.count==2 })
+        assertTrue(all(a.findViewById(android.R.id.content)).filterIsInstance<TextView>().any { it.text.contains("אבחון קריאה") })
+        Watch.clear(a); assertEquals(0,Watch.total(a))
+    }
     @Test fun testEditorRunsUrgentPathWithoutSendingANotification() {
         val a=Robolectric.buildActivity(MainActivity::class.java,Intent().putExtra("page","test")).setup().get()
         val root=a.findViewById<View>(android.R.id.content)
